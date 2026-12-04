@@ -48,6 +48,8 @@ CaptureWindow realisticWindow({double heartRateBpm = 72}) =>
       ppg: realisticPpg(heartRateBpm: heartRateBpm),
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      // A real fingertip backlit by the flash: red (~190).
+      redness: 190.0,
     );
 
 /// Gaussian white noise (Box-Muller, fixed seed → deterministic).
@@ -113,6 +115,7 @@ void main() {
       ppg: List.filled(600, 255.0),
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     );
     final outcome = evaluateCaptureWindow(
       window,
@@ -134,6 +137,7 @@ void main() {
     final window = CaptureWindow(
       ppg: realisticPpg(),
       sampleRateHz: testSampleRateHz,
+      redness: 190.0,
       sensorSamples: List<SensorSample>.generate(
         400,
         (i) => SensorSample(
@@ -192,6 +196,7 @@ void main() {
       ppg: List<double>.generate(600, (_) => 150 + random.nextDouble()),
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     );
     final outcome = evaluateCaptureWindow(
       window,
@@ -218,6 +223,7 @@ void main() {
       ppg: ppg,
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     );
     final sqi = const SqiCalculator().compute(window);
     expect(sqi.periodicity, lessThan(0.15));
@@ -247,6 +253,7 @@ void main() {
       ppg: ppg,
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     ));
     expect(sqi.periodicity, lessThan(0.25));
     expect(extractor.extract(ppg, testSampleRateHz), isNull);
@@ -294,6 +301,7 @@ void main() {
       ppg: List<double>.generate(600, (i) => 62.8 + noise[i]),
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     );
     final outcome = evaluateCaptureWindow(
       window,
@@ -305,12 +313,38 @@ void main() {
     expect(outcome.rejected!.retryInstruction, contains('flash'));
   });
 
-  test('fingerPresent: lit means present, dark means absent', () {
-    expect(fingerPresent(62.8), isTrue);
-    expect(fingerPresent(252.0), isTrue);
-    expect(fingerPresent(1.8), isFalse);
-    expect(fingerPresent(9.9), isFalse);
-    expect(fingerPresent(10.0), isTrue);
+  test('fingerPresent: lit AND red means present; TV is lit but not red',
+      () {
+    // A real fingertip backlit by the flash: lit + red.
+    expect(fingerPresent(62.8, 190.0), isTrue);
+    expect(fingerPresent(252.0, 190.0), isTrue);
+    expect(fingerPresent(10.0, 190.0), isTrue);
+    // Dark: no light, no finger — whatever the colour.
+    expect(fingerPresent(1.8, 190.0), isFalse);
+    expect(fingerPresent(9.9, 190.0), isFalse);
+    // Haider 2026-12-04 19:44: camera pointed at the TV — lit
+    // (mean ~100) but neutral colour (~128). The mean-only badge
+    // said "Finger detected"; with redness it must not.
+    expect(fingerPresent(99.6, 128.0), isFalse);
+    expect(fingerPresent(150.0, 135.0), isFalse);
+    expect(fingerPresent(150.0, 150.0), isTrue);
+  });
+
+  test('Haider 2026-12-04 19:44 TV window: lit but not red scores contact low',
+      () {
+    // His trace: mean 99.6, range 20.2, SQI contact 1.00 — but
+    // pointed at the TV, the "finger" was a bright screen. With
+    // redness the window must score contact ~0, not 1.0.
+    final noise = gaussianNoise(4.0, 11);
+    final window = CaptureWindow(
+      ppg: List<double>.generate(600, (i) => 99.6 + noise[i]),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+      redness: 128.0,
+    );
+    final sqi = const SqiCalculator().compute(window);
+    expect(sqi.contact, lessThanOrEqualTo(0.15));
+    expect(fingerPresent(99.6, window.redness), isFalse);
   });
 
   test('Haider 2026-12-04 19:19 straight line: lit flat trace is a present finger, still no reading',
@@ -332,6 +366,7 @@ void main() {
       ppg: List<double>.generate(600, (i) => 62.8 + noise[i]),
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     );
     final sqi = const SqiCalculator().compute(window);
     expect(sqi.contact, greaterThanOrEqualTo(0.6));
@@ -353,6 +388,7 @@ void main() {
       ppg: List<double>.generate(600, (i) => 252.0 + noise[i]),
       sampleRateHz: testSampleRateHz,
       sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
     );
     final sqi = const SqiCalculator().compute(window);
     expect(sqi.contact, greaterThanOrEqualTo(0.5));

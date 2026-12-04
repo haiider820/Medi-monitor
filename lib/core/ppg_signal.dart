@@ -144,18 +144,32 @@ LuminanceState luminanceState(double mean, double range) {
   return LuminanceState.ok;
 }
 
-/// Whether a fingertip is on the lens, from light alone. The torch
-/// is on during a measurement, so light reaching the sensor means
-/// the lens is covered by the lit fingertip.
+/// Whether a fingertip is on the lens, from light AND colour.
+/// The torch is on during a measurement, so a fingertip covering
+/// the lens transmits red light: the YUV V (Cr) plane of a finger
+/// frame sits at ~180–220, while a neutral scene (a TV screen, a
+/// bright wall, daylight) sits at ~128. Light alone cannot tell
+/// them apart — the phone bug of 2026-12-04 19:44 PKT: Haider
+/// pointed the camera at the TV and the mean-only badge still said
+/// "Finger detected".
 ///
-/// Presence is NOT variation — this is the phone bug of 2026-12-04
-/// 19:19 PKT: a hard-pressed finger gives a straight-line trace
-/// (range < 0.5) but IS on the lens; the old live-monitor badge
-/// called that "No finger detected" because it keyed off the
-/// [LuminanceState] instead of the light level. A flat trace means
-/// "no pulse variation", never "no finger" — periodicity, not
-/// presence, must reject it.
-bool fingerPresent(double mean) => mean >= noLightMeanThreshold;
+/// Presence is NOT variation — a hard-pressed finger gives a
+/// straight-line trace (range < 0.5) but IS on the lens; the old
+/// badge called that "No finger detected" (phone bug, 2026-12-04
+/// 19:19 PKT). A flat trace means "no pulse variation", never
+/// "no finger" — periodicity, not presence, must reject it.
+///
+/// The 150 threshold sits between neutral scenes (~128, warm
+/// indoor light up to ~140) and a real fingertip (~180+); it is
+/// carried in the trace-export header so it can be re-calibrated
+/// from real phone data if a finger ever scores below it.
+const fingerRednessThreshold = 150.0;
+
+/// Mean V (Cr) of a neutral frame: no red dominance.
+const neutralRedness = 128.0;
+
+bool fingerPresent(double mean, double redness) =>
+    mean >= noLightMeanThreshold && redness >= fingerRednessThreshold;
 
 /// Short status line for the live monitor, e.g.
 /// "No light — check the torch is on and your fingertip covers the

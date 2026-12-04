@@ -37,6 +37,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   _Phase _phase = _Phase.idle;
   double _progress = 0;
   List<double> _trace = [];
+  List<double> _rednessTrace = [];
   double? _liveHeartRate;
   double? _livePulseStrength;
   BpReading? _reading;
@@ -73,6 +74,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
       _phase = _Phase.capturing;
       _progress = 0;
       _trace = [];
+      _rednessTrace = [];
       _liveHeartRate = null;
       _livePulseStrength = null;
     });
@@ -93,6 +95,13 @@ class _CaptureScreenState extends State<CaptureScreen> {
       onLivePulseStrength: (strength) {
         if (!mounted) return;
         setState(() => _livePulseStrength = strength);
+      },
+      onLiveRedness: (redness) {
+        if (!mounted) return;
+        setState(() {
+          _rednessTrace.add(redness);
+          if (_rednessTrace.length > 300) _rednessTrace.removeAt(0);
+        });
       },
     );
     if (!mounted) return;
@@ -289,10 +298,20 @@ class _CaptureScreenState extends State<CaptureScreen> {
     // The badge is about PRESENCE, not variation: a hard-pressed
     // finger is on the lens but gives a flat trace, and the old
     // badge called that "No finger detected" (phone bug,
-    // 2026-12-04 19:19 PKT). Light reaching the sensor means the
-    // lens is covered; the flat/clipped guidance lives in the
-    // status line below.
-    final isOk = fingerPresent(mean);
+    // 2026-12-04 19:19 PKT). And presence is light AND colour:
+    // a TV screen is lit too, and the mean-only badge called it
+    // a finger (phone bug, 2026-12-04 19:44 PKT). A real fingertip
+    // backlit by the flash is red; a bright screen is not.
+    final redness = _rednessTrace.isEmpty
+        ? neutralRedness
+        : _rednessTrace.reduce((a, b) => a + b) / _rednessTrace.length;
+    final isOk = fingerPresent(mean, redness);
+    // The status line must agree with the badge: when the frame
+    // is lit but not red, the finger is not on the lens at all —
+    // say so, instead of the luminance line's "hold still".
+    final statusLabel = !isOk && mean >= noLightMeanThreshold
+        ? 'No fingertip on the lens — cover the lens and flash with your fingertip, not a bright screen'
+        : luminanceStatusLabel(state);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -313,7 +332,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
         ),
         const SizedBox(height: HaiderSpacing.s4),
         Text(
-          luminanceStatusLabel(state),
+          statusLabel,
           style: HaiderText.small,
         ),
         // Live pulse strength (2026-12-04): the same 0–1

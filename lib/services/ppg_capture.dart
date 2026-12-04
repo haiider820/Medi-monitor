@@ -170,7 +170,7 @@ class PpgCaptureService {
       await _sampler.start();
       final window = simulate || _controller == null
           ? await _simulatedWindow(onProgress, null)
-          : await _cameraWindow(onProgress, null, null);
+          : await _cameraWindow(onProgress, null, null, null);
       final sqi = const SqiCalculator().compute(window);
       if (!sqi.accepted) return null;
       final features =
@@ -197,6 +197,7 @@ class PpgCaptureService {
     void Function(double progress, List<double> trace)? onProgress,
     void Function(double heartRateBpm)? onLiveHeartRate,
     void Function(double pulseStrength)? onLivePulseStrength,
+    void Function(double redness)? onLiveRedness,
     ActivityState activityState = ActivityState.resting,
   }) async {
     if (_capturing) {
@@ -208,7 +209,8 @@ class PpgCaptureService {
       final isRealCamera = !simulate && _controller != null;
       final window = isRealCamera
           ? await _cameraWindow(
-              onProgress, onLiveHeartRate, onLivePulseStrength)
+              onProgress, onLiveHeartRate, onLivePulseStrength,
+              onLiveRedness)
           : await _simulatedWindow(onProgress, onLiveHeartRate);
       // Keep the window for trace export (rejection screen).
       _lastWindow = window;
@@ -246,9 +248,11 @@ class PpgCaptureService {
     void Function(double, List<double>)? onProgress,
     void Function(double)? onLiveHeartRate,
     void Function(double)? onLivePulseStrength,
+    void Function(double)? onLiveRedness,
   ) async {
     final controller = _controller!;
     final ppg = <double>[];
+    final redness = <double>[];
     final trace = <double>[];
     final completer = Completer<void>();
     final startedAt = DateTime.now();
@@ -257,7 +261,12 @@ class PpgCaptureService {
     await controller.startImageStream((image) {
       if (completer.isCompleted) return;
       final elapsed = DateTime.now().difference(startedAt);
-      final luminance = _meanLuminance(image);
+      final light = _frameLight(image);
+      final luminance = light.luminance;
+      // Live redness for the finger badge, from the first second:
+      // the badge must say "No finger detected" for a TV screen
+      // (lit, not red) before the window even starts.
+      onLiveRedness?.call(light.redness);
       // Warm-up: don't count the frame in the measurement, but DO
       // show it in the live monitor — the user must see the light
       // level from second 1 (mean < 10 = darkness) and be able to
@@ -270,6 +279,7 @@ class PpgCaptureService {
         return;
       }
       ppg.add(luminance);
+      redness.add(light.redness);
       trace.add(luminance);
       if (trace.length > 300) trace.removeAt(0);
       final measured = elapsed - _warmUp;
@@ -347,6 +357,9 @@ class PpgCaptureService {
       ppg: ppg,
       sampleRateHz: ppg.length / captureDuration.inSeconds,
       sensorSamples: sensor.samples,
+      redness: redness.isEmpty
+          ? neutralRedness
+          : redness.reduce((a, b) => a + b) / redness.length,
     );
   }
 
@@ -396,13 +409,24 @@ class PpgCaptureService {
       sampleRateHz: sampleRateHz,
       sensorSamples:
           simulatedSensors.isEmpty ? sensor.samples : simulatedSensors,
+      // Simulated finger on the lens: red, like a real one.
+      redness: 190.0,
     );
   }
 
-  /// Mean luminance of a YUV420 frame: the Y plane is the first
-  /// plane, one byte per pixel. A 1-in-16 subsample keeps the per-frame
+  /// Light of a YUV420 frame: mean luminance (Y plane) and mean
+  /// redness (V/Cr plane). A 1-in-16 subsample keeps the per-frame
   /// cost trivial at 30 fps.
-  double _meanLuminance(CameraImage image) {
+  ///
+  /// Redness is the finger detector: a fingertip backlit by the
+  /// flash transmits red light (V ~180–220), while a neutral scene
+  /// (TV screen, bright wall, daylight) sits at V ~128. Light
+  /// alone cannot tell them apart (phone bug, 2026-12-04 19:44
+  /// PKT: the camera pointed at the TV still said "Finger
+  /// detected"). The V plane is quarter-resolution with its own
+  /// row stride and pixel stride, so both are honoured; a frame
+  /// without a V plane reports neutral redness (128).
+  ({double luminance, double redness}) _frameLight(CameraImage image) {
     final plane = image.planes[0];
     final bytes = plane.bytes;
     var sum = 0;
@@ -411,7 +435,30 @@ class PpgCaptureService {
       sum += bytes[i];
       count++;
     }
-    return count == 0 ? 0 : sum / count;
+    final luminance = count == 0 ? 0.0 : sum / count;
+    var redness = neutralRedness;
+    if (image.planes.length > 2) {
+      final vPlane = image.planes[2];
+      final vBytes = vPlane.bytes;
+      final vRowStride = vPlane.bytesPerRow;
+      final vPixelStride = vPlane.bytesPerPixel ?? 1;
+      final vWidth = vPlane.width ?? 0;
+      final vHeight = vPlane.height ?? 0;
+      var vSum = 0;
+      var vCount = 0;
+      for (var y = 0; y < vHeight; y += 16) {
+        final rowStart = y * vRowStride;
+        for (var x = 0; x < vWidth; x += 16) {
+          final idx = rowStart + x * vPixelStride;
+          if (idx < vBytes.length) {
+            vSum += vBytes[idx];
+            vCount++;
+          }
+        }
+      }
+      if (vCount > 0) redness = vSum / vCount;
+    }
+    return (luminance: luminance, redness: redness);
   }
 
   /// SQI → features → model → reading (or rejection). Pure logic —

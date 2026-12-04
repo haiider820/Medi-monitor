@@ -36,6 +36,8 @@ CaptureWindow cleanWindow({double heartRateBpm = 72}) {
     ppg: ppg,
     sampleRateHz: testSampleRateHz,
     sensorSamples: sensors,
+    // A finger on the lens, backlit by the flash: red (~190).
+    redness: 190.0,
   );
 }
 

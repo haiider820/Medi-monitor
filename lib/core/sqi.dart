@@ -62,6 +62,7 @@ class CaptureWindow {
     required this.ppg,
     required this.sampleRateHz,
     required this.sensorSamples,
+    this.redness = neutralRedness,
   });
 
   /// Mean frame luminance per camera frame (PPG signal), unfiltered.
@@ -69,6 +70,14 @@ class CaptureWindow {
 
   /// Frames per second of [ppg].
   final double sampleRateHz;
+
+  /// Mean V (Cr) chroma over the window: how red the frames are.
+  /// A fingertip backlit by the flash transmits red light (~180–220);
+  /// a neutral scene (TV, bright wall, daylight) sits at ~128.
+  /// Defaults to neutral (unproven) — a caller that never measured
+  /// colour must not claim a finger. See [fingerPresent].
+  final double redness;
+
   final List<SensorSample> sensorSamples;
 
   double get durationSeconds => ppg.length / sampleRateHz;
@@ -153,6 +162,7 @@ class SqiCalculator {
       window.sampleRateHz,
       window.sensorSamples,
       missing,
+      window.redness,
     );
     final light = _lightScore(window.sensorSamples, missing);
     final periodicity = _periodicityScore(window.ppg, window.sampleRateHz);
@@ -219,15 +229,25 @@ class SqiCalculator {
   /// badge told. A flat-but-lit trace scores 0.6 (present, weak
   /// variation) and a saturated one 0.5 (present, clipped); the
   /// missing pulse is periodicity's job to reject, not contact's.
+  ///
+  /// Correction, 2026-12-04 19:44 PKT: light alone is not a finger.
+  /// A TV screen or a bright wall is lit too, and the mean-only
+  /// presence test called it a finger (Haider pointed the camera
+  /// at the TV: "Finger detected"). A fingertip backlit by the
+  /// flash transmits red light, so a lit window only counts as
+  /// contact when it is also red ([fingerRednessThreshold]); a lit
+  /// but neutral window scores 0.1.
   double _contactScore(
     List<double> ppg,
     double sampleRateHz,
     List<SensorSample> samples,
     List<String> missing,
+    double redness,
   ) {
     if (ppg.isNotEmpty) {
       final stats = ppgStats(ppg, sampleRateHz);
       if (stats.max > 10) {
+        if (redness < fingerRednessThreshold) return 0.1;
         return switch (luminanceState(stats.mean, stats.range)) {
           LuminanceState.noLight => 0.0,
           LuminanceState.saturated => 0.5,

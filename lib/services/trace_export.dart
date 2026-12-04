@@ -43,6 +43,11 @@ String traceCsv(CaptureWindow window, SqiResult sqi) {
     ' range,${stats.range.toStringAsFixed(1)}'
     ' std,${stats.std.toStringAsFixed(1)}',
   );
+  // Mean V (Cr) redness, for calibrating the finger threshold:
+  // a real fingertip is ~180–220, a TV screen ~128. Without this
+  // number the next "finger detected but it was the TV" report
+  // cannot be checked against the threshold.
+  buffer.writeln('# redness mean,${window.redness.toStringAsFixed(1)}');
   buffer.writeln('frame,luminance,filtered');
   final filtered = preprocessPpg(window.ppg, window.sampleRateHz);
   for (var i = 0; i < window.ppg.length; i++) {
