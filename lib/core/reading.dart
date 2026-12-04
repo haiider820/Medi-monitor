@@ -103,11 +103,19 @@ class RejectedReading {
     required this.timestamp,
     required this.sqi,
     required this.retryInstruction,
+    this.diagnostics,
   });
 
   final DateTime timestamp;
   final double sqi;
   final String retryInstruction;
+
+  /// Why the capture failed, in numbers (frames/fps, luminance
+  /// mean/range/std, SQI sub-scores). Shown on the rejection screen
+  /// so the next phone test can be diagnosed from a screenshot
+  /// instead of guessing — e.g. `range 0.0` means a flat/saturated
+  /// trace, not a misplaced finger.
+  final String? diagnostics;
 }
 
 /// One cuff-calibration pair: a validated cuff reading taken within a

@@ -12,6 +12,8 @@ library;
 
 import 'dart:math' as math;
 
+import 'ppg_signal.dart';
+
 /// Features of one heartbeat cycle.
 class BeatFeatures {
   const BeatFeatures({
@@ -77,7 +79,15 @@ class FeatureExtractor {
   /// — a window with no beats is a window with no pulse).
   PpgFeatures? extract(List<double> ppg, double sampleRateHz) {
     if (ppg.length < sampleRateHz * 4) return null;
-    final smooth = _movingAverage(ppg, 5);
+    // Real phone traces carry a huge DC + slow drift with a tiny
+    // pulse on top (see ppg_signal.dart). Peak-find on the raw trace
+    // and the drift sets the threshold, so real beats are missed.
+    // Preprocess first: detrended, zero-mean, pulse-dominant.
+    final smooth = preprocessPpg(ppg, sampleRateHz);
+    // Periodicity gate: a real pulse repeats, white noise does not.
+    // Without this, detrended noise can pass the peak/regularity
+    // gates by chance (caught by the flat-line/white-noise test).
+    if (_bestAutocorrelation(smooth, sampleRateHz) < 0.25) return null;
     final peaks = _findPeaks(smooth, sampleRateHz);
     if (peaks.length < 3) return null;
 
@@ -166,19 +176,25 @@ class FeatureExtractor {
     );
   }
 
-  List<double> _movingAverage(List<double> input, int window) {
-    final half = window ~/ 2;
-    return List<double>.generate(input.length, (i) {
-      var sum = 0.0;
-      var count = 0;
-      for (var j = i - half; j <= i + half; j++) {
-        if (j >= 0 && j < input.length) {
-          sum += input[j];
-          count++;
-        }
+  /// Strongest normalised autocorrelation in the plausible heart-rate
+  /// band (40–180 bpm). ~0.7+ for a clean pulse, ~0 for white noise
+  /// or a flat trace. Same measure the SQI periodicity score uses.
+  double _bestAutocorrelation(List<double> signal, double sampleRateHz) {
+    final energy =
+        signal.fold<double>(0, (sum, v) => sum + v * v);
+    if (energy <= 0) return 0.0;
+    final minLag = (sampleRateHz * 60 / 180).round();
+    final maxLag = (sampleRateHz * 60 / 40).round();
+    var best = 0.0;
+    for (var lag = minLag; lag <= maxLag && lag < signal.length; lag++) {
+      var acc = 0.0;
+      for (var i = 0; i + lag < signal.length; i++) {
+        acc += signal[i] * signal[i + lag];
       }
-      return sum / count;
-    });
+      final norm = acc / energy;
+      if (norm > best) best = norm;
+    }
+    return best.clamp(0.0, 1.0);
   }
 
   /// Local maxima above an adaptive threshold, at least 0.33 s apart
@@ -205,6 +221,13 @@ class FeatureExtractor {
   }
 
   /// The foot is the minimum between the previous peak and this one.
+  ///
+  /// (Bug fix, 2026-12-04: the old version broke out of this scan
+  /// with `signal[i] > signal[i + 1] + 0.02 * footValue`, where
+  /// `footValue` was the *absolute* luminance (~150 on a real phone)
+  /// — a 3-unit trip-wire against a ~2-unit pulse, so it almost
+  /// never fired and the foot became the window minimum instead.
+  /// On the detrended signal the foot is simply the local minimum.)
   int _findFoot(List<double> signal, int peakIdx, int startIdx) {
     var footIdx = peakIdx;
     var footValue = signal[peakIdx];
@@ -212,11 +235,6 @@ class FeatureExtractor {
       if (signal[i] < footValue) {
         footValue = signal[i];
         footIdx = i;
-      }
-      // Stop once the trace has clearly risen again — the foot is
-      // the last minimum before the upstroke.
-      if (i < peakIdx && signal[i] > signal[i + 1] + 0.02 * footValue) {
-        break;
       }
     }
     return footIdx;

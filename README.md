@@ -168,6 +168,8 @@ lib/
     palette.dart             PulseCheck palette (deep plum / violet / orange)
     theme.dart               light + dark themes (Haider design kit)
     reading.dart             BpReading, output contract, calibration pairs
+    ppg_signal.dart          real-phone PPG preprocessing (Butterworth
+                             high-pass filtfilt) + rejection diagnostics
     sqi.dart                 Signal Quality Index + gating
     features.dart            per-beat feature extraction + synthetic PPG
     model.dart               population model (PLACEHOLDER) + bias layer
@@ -218,14 +220,26 @@ folders first if the build reuses stale output).
 Run on the VM with Flutter 3.35.2:
 
 - `flutter analyze` — no issues found.
-- `flutter test` — 33/33 passed (SQI scoring/gating, feature extraction
+- `flutter test` — 38/38 passed (SQI scoring/gating, feature extraction
   on synthetic waveforms, bias-layer fit, reject-below-threshold,
   calibration/drift, pipeline output contract, widget smoke test,
-  light/dark theme contrast, switching, and persistence).
+  light/dark theme contrast, switching, and persistence, plus the
+  realistic-phone regression tests below).
 - APK build was not attempted on the VM (Gradle daemon IPC is broken
   in this sandbox); build on a PC.
-- Screenshot check on a real phone is still open: verify the screens
-  on device before calling the UI done.
+- Phone fix, 2026-12-04: the first real-phone capture always ended
+  in "No clear pulse found" even with correct finger placement. Root
+  cause was peak finding on the raw luminance trace — DC ~150 plus
+  slow drift dwarfed the ~1–2 unit pulse, so the peak threshold was
+  set by the drift. Fixed with a 0.5 Hz Butterworth high-pass
+  (zero-phase filtfilt) before peak finding / SQI periodicity, a
+  locked exposure + focus with −1 exposure offset after the torch
+  comes on, a 2-second warm-up discarded before the 20-second
+  window, and rejection diagnostics (frames/fps, luminance
+  mean/range/std, SQI sub-scores) on the rejection screen. Covered
+  by `test/realistic_ppg_test.dart`: a DC-150 + ±8 drift + ~2-unit
+  pulse trace now yields ~72 bpm and a reading, while a saturated
+  flat 255 trace is still rejected — with diagnostics attached.
 
 ## License
 

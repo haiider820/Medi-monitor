@@ -34,6 +34,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   double? _liveHeartRate;
   BpReading? _reading;
   String _rejectMessage = '';
+  String? _rejectDiagnostics;
   ActivityState _activityState = ActivityState.resting;
   bool _cameraReady = false;
   bool _checkingCamera = true;
@@ -92,6 +93,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
       setState(() {
         _rejectMessage =
             outcome.rejected?.retryInstruction ?? 'Try again.';
+        _rejectDiagnostics = outcome.rejected?.diagnostics;
         _phase = _Phase.rejected;
       });
     }
@@ -339,11 +341,24 @@ class _CaptureScreenState extends State<CaptureScreen> {
   }
 
   Widget _rejectedBody(BuildContext context) {
-    return HaiderErrorState(
-      title: 'No reading this time',
-      message: _rejectMessage,
-      retryLabel: 'Try again',
-      onRetry: () => setState(() => _phase = _Phase.idle),
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        HaiderErrorState(
+          title: 'No reading this time',
+          message: _rejectMessage,
+          retryLabel: 'Try again',
+          onRetry: () => setState(() => _phase = _Phase.idle),
+        ),
+        if (_rejectDiagnostics != null) ...[
+          const SizedBox(height: HaiderSpacing.s16),
+          SelectableText(
+            _rejectDiagnostics!,
+            style: HaiderText.small,
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ],
     );
   }
 }

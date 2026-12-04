@@ -25,6 +25,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../core/calibration.dart';
 import '../core/features.dart';
 import '../core/model.dart';
+import '../core/ppg_signal.dart';
 import '../core/reading.dart';
 import '../core/sqi.dart';
 import 'sensor_sampler.dart';
@@ -107,6 +108,29 @@ class PpgCaptureService {
       );
       await _controller!.initialize();
       await _controller!.setFlashMode(FlashMode.torch);
+      // Lock the camera down before any frame is counted (phone bug,
+      // 2026-12-04). With auto-exposure left on, the camera fights
+      // the pulse: it dims the frame as blood volume rises and
+      // brightens it as it falls, cancelling the very signal PPG
+      // needs — and with the torch on a fingertip it can also clip
+      // the luminance to 255, leaving a flat trace with no pulse
+      // at all. So: pull the exposure down a stop to stay off the
+      // clip, let it settle, then lock exposure + focus. Each step
+      // is best-effort — a device that does not support it keeps
+      // working, just without the lock.
+      try {
+        final minOffset = await _controller!.getMinExposureOffset();
+        final maxOffset = await _controller!.getMaxExposureOffset();
+        final offset = (-1.0).clamp(minOffset, maxOffset);
+        await _controller!.setExposureOffset(offset);
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      try {
+        await _controller!.setExposureMode(ExposureMode.locked);
+      } catch (_) {}
+      try {
+        await _controller!.setFocusMode(FocusMode.locked);
+      } catch (_) {}
       return true;
     } catch (e) {
       debugPrint('Camera open failed, using simulated capture: $e');
@@ -183,6 +207,12 @@ class PpgCaptureService {
     }
   }
 
+  /// Frames from the first seconds after the torch comes on are
+  /// exposure-settling garbage (brightness ramping while the camera
+  /// adapts). They used to be counted as part of the 20 s window,
+  /// so the drift they carry poisoned peak finding from the start.
+  static const _warmUp = Duration(seconds: 2);
+
   Future<CaptureWindow> _cameraWindow(
     void Function(double, List<double>)? onProgress,
     void Function(double)? onLiveHeartRate,
@@ -196,28 +226,36 @@ class PpgCaptureService {
 
     await controller.startImageStream((image) {
       if (completer.isCompleted) return;
+      final elapsed = DateTime.now().difference(startedAt);
+      // Warm-up: discard, don't count, don't show.
+      if (elapsed < _warmUp) return;
       final luminance = _meanLuminance(image);
       ppg.add(luminance);
       trace.add(luminance);
       if (trace.length > 300) trace.removeAt(0);
-      final elapsed = DateTime.now().difference(startedAt);
+      final measured = elapsed - _warmUp;
       onProgress?.call(
-        (elapsed.inMilliseconds / captureDuration.inMilliseconds)
+        (measured.inMilliseconds / captureDuration.inMilliseconds)
             .clamp(0.0, 1.0),
         List.of(trace),
       );
       if (DateTime.now().difference(lastHrReport).inSeconds >= 1 &&
           ppg.length > 90) {
         lastHrReport = DateTime.now();
-        final features = const FeatureExtractor()
-            .extract(ppg, 30); // camera stream is ~30 fps
+        // Live HR uses the *measured* frame rate, not a hardcoded
+        // 30 fps — on low preset the stream can run slower, and
+        // extracting at the wrong rate shifts every beat interval.
+        final fps = ppg.length / (measured.inMilliseconds / 1000);
+        final features =
+            const FeatureExtractor().extract(ppg, fps);
         if (features != null) onLiveHeartRate?.call(features.heartRateBpm);
       }
-      if (elapsed >= captureDuration) completer.complete();
+      if (measured >= captureDuration) completer.complete();
     });
 
     // Sensor sampling runs alongside the image stream.
-    final sensorFuture = _sampler.sampleFor(captureDuration);
+    final sensorFuture =
+        _sampler.sampleFor(captureDuration + _warmUp);
     await completer.future;
     await controller.stopImageStream();
     final sensor = await sensorFuture;
@@ -306,6 +344,20 @@ class PpgCaptureService {
 
 /// Pure pipeline evaluation, kept outside the service so tests can
 /// drive it with synthetic windows (no camera, no clock).
+/// Human-readable diagnostics for a rejected capture, so a phone
+/// screenshot of the rejection screen carries the numbers needed to
+/// tell saturation / flat trace / drift apart.
+String captureDiagnostics(CaptureWindow window, SqiResult sqi) {
+  final stats = ppgStats(window.ppg, window.sampleRateHz);
+  return '${stats.summary}\n'
+      'SQI ${(sqi.combined * 100).round()}% '
+      '(motion ${(sqi.motion * 100).round()} · '
+      'contact ${(sqi.contact * 100).round()} · '
+      'light ${(sqi.light * 100).round()} · '
+      'periodicity ${(sqi.periodicity * 100).round()})'
+      '${sqi.missingSensors.isEmpty ? '' : '\nmissing: ${sqi.missingSensors.join(', ')}'}';
+}
+
 CaptureOutcome evaluateCaptureWindow(
   CaptureWindow window,
   ActivityState state,
@@ -318,6 +370,7 @@ CaptureOutcome evaluateCaptureWindow(
         timestamp: DateTime.now(),
         sqi: sqi.combined,
         retryInstruction: sqi.retryInstruction,
+        diagnostics: captureDiagnostics(window, sqi),
       ),
     );
   }
@@ -327,9 +380,10 @@ CaptureOutcome evaluateCaptureWindow(
     return CaptureOutcome.rejected(
       RejectedReading(
         timestamp: DateTime.now(),
-        sqi: 0.0,
+        sqi: sqi.combined,
         retryInstruction:
             'No clear pulse found — press your fingertip gently on the camera lens and try again.',
+        diagnostics: captureDiagnostics(window, sqi),
       ),
     );
   }

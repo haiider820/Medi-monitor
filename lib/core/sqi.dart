@@ -15,6 +15,8 @@ library;
 
 import 'dart:math' as math;
 
+import 'ppg_signal.dart';
+
 /// One synchronized sensor sample, taken while the PPG window runs.
 class SensorSample {
   const SensorSample({
@@ -229,8 +231,11 @@ class SqiCalculator {
   /// normalized autocorrelation in that lag range.
   double _periodicityScore(List<double> ppg, double sampleRateHz) {
     if (ppg.length < sampleRateHz * 4) return 0.0;
-    final mean = ppg.reduce((a, b) => a + b) / ppg.length;
-    final x = ppg.map((v) => v - mean).toList();
+    // Autocorrelate the *detrended* trace. On the raw trace a slow
+    // drift (auto-exposure, breathing) dominates the autocorrelation
+    // and the pulse periodicity is invisible — same phone bug as the
+    // feature extractor (see ppg_signal.dart).
+    final x = preprocessPpg(ppg, sampleRateHz);
     final energy = x.fold<double>(0, (sum, v) => sum + v * v);
     if (energy <= 0) return 0.0;
 
