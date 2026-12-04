@@ -163,10 +163,12 @@ packages:
   haider_ui:
     dependency: "direct main"
     description:
-      path: "../haider-design-kit/packages/haider_ui"
-      relative: true
-    source: path
-    version: "0.3.1"
+      path: "packages/haider_ui"
+      ref: df4170ec285a27ce8f761bb3fa7b1c59cf8ee5d6
+      resolved-ref: df4170ec285a27ce8f761bb3fa7b1c59cf8ee5d6
+      url: "https://github.com/haiider820/haider-design-kit"
+    source: git
+    version: "0.4.0"
   http:
     dependency: transitive
     description:

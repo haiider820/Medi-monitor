@@ -9,9 +9,14 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # Haider design kit (local path — same workspace, no network fetch).
+  # Haider design kit, fetched from the public GitHub repo
+  # (haiider820/haider-design-kit) and pinned to a fixed commit so
+  # every checkout resolves the same version. No local clone needed.
   haider_ui:
-    path: ../haider-design-kit/packages/haider_ui
+    git:
+      url: https://github.com/haiider820/haider-design-kit
+      path: packages/haider_ui
+      ref: df4170ec285a27ce8f761bb3fa7b1c59cf8ee5d6
   camera: ^0.11.2
   sensors_plus: ^6.1.0
   shared_preferences: ^2.5.3

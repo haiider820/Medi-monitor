@@ -1,60 +1,172 @@
-# PulseCheck — Phone-Sensor BP Estimation
+# PulseCheck — Phone-Sensor Blood-Pressure Estimation
 
-Trend-monitoring blood-pressure estimation from camera PPG, fused
-with on-device motion / light / proximity sensors and gated by a
-Signal Quality Index. **Estimate only — not a diagnostic device.**
+PulseCheck estimates blood pressure from a phone camera, using the
+photoplethysmography (PPG) signal from a fingertip placed on the rear
+camera lens with the flash on. On-device motion, light, and proximity
+sensors score every capture before it is allowed to reach the model,
+so a bad reading is withheld instead of shown as a number.
 
-## What is real vs placeholder
+**Estimate only. This app is a trend and alert monitor, not a
+diagnostic device.** It does not measure blood pressure, it does not
+replace a validated cuff device, and its readings must never be used
+to adjust medication or presented to a clinician as true blood
+pressure values. Every reading screen in the app states "estimate".
 
-| Part | Status |
-|---|---|
-| Rear-camera PPG capture (finger on lens + torch, mean Y-plane luminance per frame) | Real — `camera` package, `lib/services/ppg_capture.dart` |
-| Accelerometer + gyroscope sampling (`sensors_plus`) | Real |
-| Ambient light + proximity via Android `SensorManager` method/event channels (`MainActivity.kt` ↔ `lib/services/platform_sensors.dart`) | Real on Android; degrades gracefully (neutral SQI sub-score) where absent |
-| SQI pipeline (motion / contact / light / periodicity, weights 0.35 / 0.20 / 0.15 / 0.30, gates ≥0.75 / 0.5–0.75 / <0.5) | Real, unit-tested |
-| Feature extraction (peaks, rise time, dicrotic notch, pulse width, HR, HRV/SDNN) | Real, unit-tested on synthetic waveforms |
-| Per-user bias layer (least-squares slope + offset from cuff pairs, stored on-device) | Real, unit-tested |
-| Calibration flow, drift detection, recalibration prompts (21 days / drift threshold) | Real |
-| Trend chart, sudden-change alert, history, settings | Real |
-| **Population base model** | **PLACEHOLDER** — illustrative linear coefficients in `lib/core/model.dart`, fitted to no dataset. The pipeline runs end-to-end, but the numbers are not a validated model. A production model must be trained offline on public PPG/BP datasets and validated against AAMI/ISO 81060-2 before any accuracy claim. |
-| Field validation (phase 8) | Not done — needs a small user group with cuff readings. |
-| Simulated capture | On devices without a camera (VM, emulator) the capture screen offers "Simulate capture", which plays a synthetic PPG waveform through the identical pipeline. |
+## What it does
 
-## Accuracy limits (read before using)
+- Measures pulse from camera PPG: fingertip on the rear camera lens,
+  torch on, mean frame luminance sampled at roughly 30 Hz over a
+  20-second window.
+- Estimates systolic and diastolic blood pressure from the PPG
+  waveform, per user, after cuff calibration.
+- Shows direction of change over days (14-day trend chart) and flags
+  sudden deviations (a change of more than 15 mmHg against the 7-day
+  median).
+- Works with the sensors a phone actually has. No dedicated heart-rate,
+  SpO2, or blood-pressure sensor is required — or present — on the
+  target device (Tecno Camon 30 LOEWE, verified via CPU-Z: the sensor
+  list contains accelerometer, gyroscope, magnetometer, ambient light,
+  and proximity only).
+- Light and dark themes (System / Light / Dark toggle in Settings,
+  persisted on device, WCAG AA contrast in both themes).
 
-Research on camera-PPG BP estimation reports a mean systolic error of
-roughly **5–10 mmHg** under good capture conditions. The AAMI/ISO
-81060-2 standard requires mean error < 5 mmHg and SD < 8 mmHg —
-phone-camera models generally fail this bar, especially at high BP.
-This app is therefore a **trend and alert monitor**: it shows the
-direction of change over days and flags sudden deviations; it never
-adjusts medication dosing and never asserts a reading to a clinician
-as a true BP value. Every reading screen says "estimate".
+## What it does not do
 
-## How to run (Haider's PC)
+- It does not measure blood pressure directly. No phone sensor
+  measures blood pressure; the number is an estimate derived from
+  the PPG waveform.
+- It does not measure blood sugar. Blood glucose has no phone-measurable
+  signal; sugar tracking is out of scope for this app.
+- It does not diagnose, treat, or monitor any condition, and it is not
+  a medical device.
 
-```powershell
-cd D:\My Projects\bp-estimation   # or wherever the project is pulled
-flutter pub get
-flutter run                        # phone must be connected
+## How it works
+
+Pipeline: capture → signal-quality gate → feature extraction →
+two-layer model → confidence-gated output.
+
+### 1. Signal capture
+
+The rear camera records the fingertip PPG signal while the
+accelerometer, gyroscope, ambient-light, and proximity sensors are
+sampled in sync with the same window. On devices without a camera
+(VM, emulator) the capture screen offers a simulated capture, which
+plays a synthetic PPG waveform through the identical pipeline.
+
+### 2. Signal Quality Index (SQI)
+
+Every capture window is scored before it reaches the model, using
+four sub-scores normalized to 0–1:
+
+| Component | Signal | Weight |
+|---|---|---|
+| Motion | Inverse accelerometer + gyroscope variance | 0.35 |
+| Contact | Proximity-sensor stability (finger coverage) | 0.20 |
+| Light stability | Inverse ambient-light variance | 0.15 |
+| Waveform periodicity | Autocorrelation of the PPG trace, plausible heart rate 40–180 bpm | 0.30 |
+
+Gating rule:
+
+- SQI ≥ 0.75 — reading accepted, shown with high confidence.
+- 0.50 ≤ SQI < 0.75 — reading accepted, shown with a low-confidence flag.
+- SQI < 0.5 — reading rejected. The UI shows a retry instruction
+  ("Signal unstable — hold still and try again") and returns no number.
+
+Missing sensors fall back to a neutral sub-score of 0.5 and are
+reported as such.
+
+### 3. Feature extraction
+
+Per heartbeat cycle: systolic peak amplitude and timing, rise time
+(foot-to-peak interval), dicrotic notch position and depth, pulse
+width at half-amplitude, heart rate, and heart-rate variability
+(SDNN), plus the SQI sub-scores. Beat-regularity gates prevent noise
+from being scored as a pulse.
+
+### 4. Two-layer model
+
+1. **Population base model** — a linear regression from waveform
+   features to a generic blood-pressure estimate.
+2. **Per-user bias layer** — a least-squares slope + offset fitted from
+   the user's own cuff-calibration pairs. This layer absorbs the
+   finger, skin, and anatomy differences a population model cannot
+   capture. Calibration data and the fitted correction are stored
+   per user, on device only, and are never shared across users.
+
+Output contract for every accepted reading:
+
+```json
+{
+  "systolic": 128,
+  "diastolic": 82,
+  "confidence": 0.81,
+  "sqi": 0.86,
+  "state": "resting",
+  "calibration_age_days": 9
+}
 ```
 
-- Flutter SDK 3.35.2, Dart 3.9.0 (`pubspec.yaml` uses `sdk: ^3.9.0`).
-- Grant camera permission when asked; the capture needs the rear
-  camera + flash. First run: do the calibration flow (Settings →
-  Calibration) with a validated cuff — 2–3 pairs — or estimates stay
-  low-confidence by design.
-- Build a release APK (after a clean, as always):
-  `flutter build apk --release`
+`state` is `resting` or `post_activity`, from the activity sensors.
+When SQI is below the reject threshold, no systolic/diastolic value
+is returned at all — only a retry instruction.
 
-## Project layout
+## Calibration
+
+1. **Onboarding** — the user takes 2–3 readings with a validated cuff
+   device, each immediately followed by a phone capture under good SQI.
+2. **Bias fit** — the per-user correction is fitted so the model output
+   matches the cuff readings for this user.
+3. **Active use** — readings run through the calibrated model, each
+   carrying an estimate and a confidence interval.
+4. **Drift detection** — the app tracks pulse-shape and heart-rate
+   variability features over time. A significant shift (illness,
+   medication change, weight change, or time elapsed since calibration)
+   lowers the confidence score automatically.
+5. **Recalibration prompt** — when drift crosses a threshold, or 21 days
+   have passed since calibration, the app asks for a fresh 2–3 reading
+   cuff calibration before showing high-confidence numbers again.
+
+Without calibration, confidence is capped by design and estimates stay
+low-confidence.
+
+## Accuracy and limitations
+
+Research on camera-PPG blood-pressure estimation reports a mean
+systolic error of roughly **5–10 mmHg** under good capture conditions
+(steady phone, stable lighting, correct finger placement). The
+AAMI/ISO 81060-2 validation standard requires a mean error under
+5 mmHg and a standard deviation under 8 mmHg across a representative
+population; phone-camera models generally fail this bar, especially at
+the high-blood-pressure end of the range, where error grows fastest.
+
+Consequences for this system:
+
+- Within-user **relative** error is smaller than absolute error, so
+  trends over days are more trustworthy than any single reading.
+- Accuracy depends on per-user calibration and degrades as calibration
+  ages; recalibration is enforced, not optional.
+- Motion, finger pressure, skin tone, temperature, and changing light
+  all degrade the estimate. The SQI gate exists to reject those
+  captures rather than report them.
+
+**Current model status: placeholder.** The population base-model
+coefficients in `lib/core/model.dart` are illustrative linear
+coefficients fitted to no dataset. The pipeline runs end to end, but
+the numbers are not a validated model. Before any accuracy claim, the
+base model must be trained offline on public PPG/blood-pressure
+datasets and validated against AAMI/ISO 81060-2. Field validation
+against cuff readings on a small user group has not been done yet.
+See `DATASETS.md` for candidate datasets.
+
+## Project structure
 
 ```text
 lib/
-  main.dart                  entry — Haider theme + splash
-  app_state.dart             readings + calibration state (ChangeNotifier)
+  main.dart                  entry point, theme + splash
+  app_state.dart             readings + calibration state
   core/
     palette.dart             PulseCheck palette (deep plum / violet / orange)
+    theme.dart               light + dark themes (Haider design kit)
     reading.dart             BpReading, output contract, calibration pairs
     sqi.dart                 Signal Quality Index + gating
     features.dart            per-beat feature extraction + synthetic PPG
@@ -64,33 +176,57 @@ lib/
     ppg_capture.dart         camera PPG + full pipeline + simulated mode
     sensor_sampler.dart      synchronized accel/gyro/light/proximity sampling
     platform_sensors.dart    light/proximity method + event channels
-    reading_store.dart       SharedPreferences persistence + trend helpers
+    reading_store.dart       persistence + trend helpers
   ui/
-    widgets/                 beating_heart (living thing), waveform, trend chart
+    widgets/                 beating heart, waveform view, trend chart
     screens/                 splash, home, capture, calibration, history, settings
 android/app/src/main/kotlin/.../MainActivity.kt
   SensorManager light/proximity event channels
+test/                        SQI, features, model, pipeline, calibration,
+                             theme, widget tests
+APP_BRIEF.md                 design research summary and screen list
+DATASETS.md                  candidate public PPG/BP datasets for phase 4
 ```
 
-## Design
+## Tech stack
 
-Built from the Haider design kit (`packages/haider_ui`): dark theme
-by default, light theme available — same plum/violet/orange identity,
-System / Light / Dark toggle in Settings (saved on the phone, applied
-on launch). Plus Jakarta Sans, spacing scale 4/8/12/16/24/32/48, one
-primary + one accent, surfaces + hairlines (no shadows/gradients). The
-living thing is an app-made beating heart (`CustomPainter`) — idle at
-60 bpm, live HR during capture, happy bounce on a good reading. See
-`APP_BRIEF.md` for the research summary and screen list.
+- Flutter 3.35.2, Dart 3.9 (`sdk: ^3.9.0`)
+- `camera` — rear-camera PPG capture
+- `sensors_plus` — accelerometer + gyroscope
+- `shared_preferences` — readings, calibration, theme persistence
+- `permission_handler` — camera permission
+- `haider_ui` 0.4.0 — Haider design kit, fetched as a Git dependency
+  from `github.com/haiider820/haider-design-kit` (`packages/haider_ui`),
+  pinned to commit `df4170ec285a27ce8f761bb3fa7b1c59cf8ee5d6`.
+  No local kit clone is needed; `flutter pub get` fetches it.
 
-## Verification (VM, Flutter 3.35.2)
+## Getting started
 
-- `flutter analyze` — **No issues found**
-- `flutter test` — **33/33 passed** (SQI scoring/gating, feature
-  extraction on synthetic waveforms, bias-layer fit, reject-below-
-  threshold, calibration/drift, pipeline contract, widget smoke test,
-  light/dark theme contrast + switching + persistence)
-- APK build was **not** attempted on the VM (Gradle daemon IPC is
-  broken in this sandbox) — build on the PC.
-- Screenshot loop (RECIPES.md §6) still open: check the screens on a
-  real phone before calling the UI done.
+```powershell
+flutter pub get
+flutter run
+```
+
+Grant camera permission when asked. First run: complete the
+calibration flow (Settings → Calibration) with a validated cuff —
+2–3 pairs — or estimates stay low-confidence by design. Release APK:
+`flutter build apk --release` (clean the `build/app/intermediates`
+folders first if the build reuses stale output).
+
+## Verification
+
+Run on the VM with Flutter 3.35.2:
+
+- `flutter analyze` — no issues found.
+- `flutter test` — 33/33 passed (SQI scoring/gating, feature extraction
+  on synthetic waveforms, bias-layer fit, reject-below-threshold,
+  calibration/drift, pipeline output contract, widget smoke test,
+  light/dark theme contrast, switching, and persistence).
+- APK build was not attempted on the VM (Gradle daemon IPC is broken
+  in this sandbox); build on a PC.
+- Screenshot check on a real phone is still open: verify the screens
+  on device before calling the UI done.
+
+## License
+
+Private project. All rights reserved.
