@@ -1,0 +1,270 @@
+/// Signal Quality Index (plan §3).
+///
+/// Every capture window is scored before it is allowed to reach the
+/// regression model. A weak signal produces a weak estimate, so SQI
+/// gating is the single highest-leverage control on real-world accuracy.
+///
+/// Combined SQI = 0.35 × motion + 0.20 × contact + 0.15 × light
+///               + 0.30 × periodicity
+///
+/// Gating rule (plan §3):
+/// * SQI >= 0.75 → accepted, high confidence.
+/// * 0.5 <= SQI < 0.75 → accepted, shown with a "low confidence" flag.
+/// * SQI < 0.5 → rejected; UI shows a retry instruction, no number.
+library;
+
+import 'dart:math' as math;
+
+/// One synchronized sensor sample, taken while the PPG window runs.
+class SensorSample {
+  const SensorSample({
+    required this.timestampMs,
+    required this.accelX,
+    required this.accelY,
+    required this.accelZ,
+    required this.gyroX,
+    required this.gyroY,
+    required this.gyroZ,
+    this.lux,
+    this.proximityCm,
+  });
+
+  final int timestampMs;
+  final double accelX;
+  final double accelY;
+  final double accelZ;
+  final double gyroX;
+  final double gyroY;
+  final double gyroZ;
+
+  /// Ambient light in lux, null when the device has no light sensor
+  /// or the platform channel is unavailable.
+  final double? lux;
+
+  /// Proximity in cm, null when unavailable. Near (finger covering
+  /// the camera) is typically 0.0; far is typically 5.0 on the
+  /// stk3335x sensor family.
+  final double? proximityCm;
+
+  double get accelMagnitude =>
+      math.sqrt(accelX * accelX + accelY * accelY + accelZ * accelZ);
+
+  double get gyroMagnitude =>
+      math.sqrt(gyroX * gyroX + gyroY * gyroY + gyroZ * gyroZ);
+}
+
+/// A full capture window: raw PPG luminance samples plus the sensor
+/// samples recorded alongside them.
+class CaptureWindow {
+  const CaptureWindow({
+    required this.ppg,
+    required this.sampleRateHz,
+    required this.sensorSamples,
+  });
+
+  /// Mean frame luminance per camera frame (PPG signal), unfiltered.
+  final List<double> ppg;
+
+  /// Frames per second of [ppg].
+  final double sampleRateHz;
+  final List<SensorSample> sensorSamples;
+
+  double get durationSeconds => ppg.length / sampleRateHz;
+}
+
+enum SqiVerdict {
+  /// SQI >= 0.75 — show the number, high confidence.
+  acceptedHigh,
+
+  /// 0.5 <= SQI < 0.75 — show the number with a low-confidence flag.
+  acceptedLow,
+
+  /// SQI < 0.5 — show a retry instruction, no number at all.
+  rejected,
+}
+
+class SqiResult {
+  const SqiResult({
+    required this.motion,
+    required this.contact,
+    required this.light,
+    required this.periodicity,
+    required this.combined,
+    required this.verdict,
+    required this.missingSensors,
+  });
+
+  final double motion;
+  final double contact;
+  final double light;
+  final double periodicity;
+  final double combined;
+  final SqiVerdict verdict;
+
+  /// Sensors that were unavailable during this window (their
+  /// sub-score fell back to the neutral 0.5, see [SqiCalculator]).
+  final List<String> missingSensors;
+
+  bool get accepted => verdict != SqiVerdict.rejected;
+
+  String get retryInstruction {
+    if (verdict != SqiVerdict.rejected) return '';
+    final worst = <String, double>{
+      'motion': motion,
+      'contact': contact,
+      'light': light,
+      'periodicity': periodicity,
+    }.entries.reduce((a, b) => a.value < b.value ? a : b).key;
+    return switch (worst) {
+      'motion' =>
+        'Signal unstable — hold the phone still and try again.',
+      'contact' =>
+        'Finger not detected on the camera — cover the lens and flash fully and try again.',
+      'light' =>
+        'Light keeps changing — move somewhere with steady light and try again.',
+      _ => 'No clear pulse found — press your fingertip gently on the camera lens and try again.',
+    };
+  }
+}
+
+class SqiCalculator {
+  const SqiCalculator();
+
+  static const double acceptThreshold = 0.75;
+  static const double rejectThreshold = 0.5;
+
+  static const double motionWeight = 0.35;
+  static const double contactWeight = 0.20;
+  static const double lightWeight = 0.15;
+  static const double periodicityWeight = 0.30;
+
+  /// Neutral sub-score used when a sensor is unavailable. The window
+  /// is neither rewarded nor punished for a sensor the phone does not
+  /// have; [SqiResult.missingSensors] records the gap.
+  static const double neutralScore = 0.5;
+
+  SqiResult compute(CaptureWindow window) {
+    final missing = <String>[];
+    final motion = _motionScore(window.sensorSamples);
+    final contact = _contactScore(window.sensorSamples, missing);
+    final light = _lightScore(window.sensorSamples, missing);
+    final periodicity = _periodicityScore(window.ppg, window.sampleRateHz);
+
+    final combined = motionWeight * motion +
+        contactWeight * contact +
+        lightWeight * light +
+        periodicityWeight * periodicity;
+
+    final verdict = combined >= acceptThreshold
+        ? SqiVerdict.acceptedHigh
+        : combined >= rejectThreshold
+            ? SqiVerdict.acceptedLow
+            : SqiVerdict.rejected;
+
+    return SqiResult(
+      motion: motion,
+      contact: contact,
+      light: light,
+      periodicity: periodicity,
+      combined: combined,
+      verdict: verdict,
+      missingSensors: missing,
+    );
+  }
+
+  /// Motion score — inverse of accelerometer + gyroscope variance.
+  /// Low motion = high score. Variance is computed on the magnitude
+  /// (gravity-removed by using variance, not the raw value).
+  double _motionScore(List<SensorSample> samples) {
+    if (samples.length < 4) return neutralScore;
+    final accelVar = _variance(samples.map((s) => s.accelMagnitude));
+    final gyroVar = _variance(samples.map((s) => s.gyroMagnitude));
+    // Tuned so a phone resting on a table scores ~1.0 and a phone
+    // being walked with scores near 0. Variance of the magnitude is
+    // in (m/s^2)^2 for accel and (rad/s)^2 for gyro.
+    final accelScore = _inverseScore(accelVar, low: 0.02, high: 0.6);
+    final gyroScore = _inverseScore(gyroVar, low: 0.005, high: 0.2);
+    return (accelScore + gyroScore) / 2;
+  }
+
+  /// Contact score — proximity-sensor stability. The finger covering
+  /// the camera reads "near" (0 cm on most sensors); a stable near
+  /// reading across the window scores high.
+  double _contactScore(List<SensorSample> samples, List<String> missing) {
+    final prox = samples
+        .where((s) => s.proximityCm != null)
+        .map((s) => s.proximityCm!)
+        .toList();
+    if (prox.length < 4) {
+      missing.add('proximity');
+      return neutralScore;
+    }
+    final nearFraction =
+        prox.where((v) => v <= 1.0).length / prox.length;
+    final stability = 1 - _clamp(_stdDev(prox) / 2.5, 0, 1);
+    return _clamp(0.7 * nearFraction + 0.3 * stability, 0, 1);
+  }
+
+  /// Light-stability score — inverse of ALS variance. Stable ambient
+  /// light = high score; flicker or a moving light source corrupts
+  /// the optical PPG signal.
+  double _lightScore(List<SensorSample> samples, List<String> missing) {
+    final lux = samples
+        .where((s) => s.lux != null)
+        .map((s) => s.lux!)
+        .toList();
+    if (lux.length < 4) {
+      missing.add('ambient_light');
+      return neutralScore;
+    }
+    final mean = lux.reduce((a, b) => a + b) / lux.length;
+    if (mean <= 0) return neutralScore;
+    final cv = _stdDev(lux) / mean;
+    return _clamp(1 - cv * 4, 0, 1);
+  }
+
+  /// Waveform-periodicity score — autocorrelation of the demeaned PPG
+  /// trace. A clean pulse repeats at a consistent interval matching a
+  /// plausible heart rate (40–180 bpm). The score is the strongest
+  /// normalized autocorrelation in that lag range.
+  double _periodicityScore(List<double> ppg, double sampleRateHz) {
+    if (ppg.length < sampleRateHz * 4) return 0.0;
+    final mean = ppg.reduce((a, b) => a + b) / ppg.length;
+    final x = ppg.map((v) => v - mean).toList();
+    final energy = x.fold<double>(0, (sum, v) => sum + v * v);
+    if (energy <= 0) return 0.0;
+
+    final minLag = (sampleRateHz * 60 / 180).round(); // 180 bpm
+    final maxLag = (sampleRateHz * 60 / 40).round(); // 40 bpm
+    var best = 0.0;
+    for (var lag = minLag; lag <= maxLag && lag < x.length; lag++) {
+      var acc = 0.0;
+      for (var i = 0; i + lag < x.length; i++) {
+        acc += x[i] * x[i + lag];
+      }
+      final norm = acc / energy;
+      if (norm > best) best = norm;
+    }
+    return _clamp(best, 0, 1);
+  }
+
+  double _inverseScore(double variance, {required double low, required double high}) {
+    if (variance <= low) return 1.0;
+    if (variance >= high) return 0.0;
+    return 1 - (variance - low) / (high - low);
+  }
+
+  double _variance(Iterable<double> values) {
+    final list = values.toList();
+    if (list.isEmpty) return 0;
+    final mean = list.reduce((a, b) => a + b) / list.length;
+    return list.fold<double>(
+            0, (sum, v) => sum + (v - mean) * (v - mean)) /
+        list.length;
+  }
+
+  double _stdDev(List<double> values) => math.sqrt(_variance(values));
+
+  double _clamp(double v, double min, double max) =>
+      v < min ? min : (v > max ? max : v);
+}

@@ -1,0 +1,363 @@
+/// Camera PPG capture + the full estimation pipeline (plan §6 phase 1).
+///
+/// Real path: rear camera, torch on, finger on the lens; every frame's
+/// mean Y-plane luminance becomes one PPG sample (~30 Hz). The capture
+/// runs for [captureDuration] while [SensorSampler] logs motion, light
+/// and proximity in parallel.
+///
+/// Simulated path: where there is no camera (VM, emulator, desktop),
+/// or when the user taps "Simulate", a synthetic PPG waveform is
+/// generated instead — the rest of the pipeline (SQI → features →
+/// model → reading) runs identically, so the app is fully demoable
+/// without hardware.
+///
+/// A low-SQI window never reaches the model: it returns a
+/// [CaptureOutcome.rejected] and the UI shows a retry prompt.
+library;
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import '../core/calibration.dart';
+import '../core/features.dart';
+import '../core/model.dart';
+import '../core/reading.dart';
+import '../core/sqi.dart';
+import 'sensor_sampler.dart';
+
+/// How long one measurement runs. 20 s gives ~15–25 beats at rest —
+/// enough for a stable HR/HRV estimate and a clean waveform.
+const captureDuration = Duration(seconds: 20);
+
+/// Result of one capture attempt.
+class CaptureOutcome {
+  const CaptureOutcome._({this.reading, this.rejected});
+
+  factory CaptureOutcome.reading(BpReading reading) =>
+      CaptureOutcome._(reading: reading);
+
+  factory CaptureOutcome.rejected(RejectedReading rejected) =>
+      CaptureOutcome._(rejected: rejected);
+
+  final BpReading? reading;
+  final RejectedReading? rejected;
+
+  bool get isReading => reading != null;
+}
+
+class PpgCaptureService {
+  PpgCaptureService({
+    SensorSampler? sampler,
+    CalibrationState? calibration,
+  })  : _sampler = sampler ?? SensorSampler(),
+        _calibration = calibration ?? CalibrationState.empty();
+
+  final SensorSampler _sampler;
+  CalibrationState _calibration;
+
+  CameraController? _controller;
+  bool _capturing = false;
+
+  bool get isSimulated => _controller == null;
+
+  void updateCalibration(CalibrationState calibration) {
+    _calibration = calibration;
+  }
+
+  /// True when a rear camera exists and camera permission is granted.
+  Future<bool> get canUseCamera async {
+    try {
+      final cameras = await availableCameras();
+      if (!cameras.any((c) => c.lensDirection == CameraLensDirection.back)) {
+        return false;
+      }
+      final status = await Permission.camera.status;
+      return status.isGranted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Requests camera permission. Returns true when granted.
+  Future<bool> requestCameraPermission() async {
+    final status = await Permission.camera.request();
+    return status.isGranted;
+  }
+
+  /// Opens the rear camera with the torch on and starts the image
+  /// stream. Call before [capture]; call [closeCamera] when done.
+  /// Returns false when no usable camera exists (caller falls back
+  /// to simulated capture).
+  Future<bool> openCamera() async {
+    try {
+      final cameras = await availableCameras();
+      final back = cameras.firstWhere(
+        (c) => c.lensDirection == CameraLensDirection.back,
+        orElse: () => cameras.first,
+      );
+      _controller = CameraController(
+        back,
+        ResolutionPreset.low,
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.yuv420,
+      );
+      await _controller!.initialize();
+      await _controller!.setFlashMode(FlashMode.torch);
+      return true;
+    } catch (e) {
+      debugPrint('Camera open failed, using simulated capture: $e');
+      _controller = null;
+      return false;
+    }
+  }
+
+  Future<void> closeCamera() async {
+    try {
+      await _controller?.setFlashMode(FlashMode.off);
+    } catch (_) {}
+    await _controller?.dispose();
+    _controller = null;
+  }
+
+  /// Runs one capture for calibration pairing and returns the base
+  /// (population-model) estimate plus the extracted features, or null
+  /// when the window is rejected / has no pulse. The caller pairs
+  /// these with the cuff reading the user typed in.
+  Future<({BaseEstimate base, PpgFeatures features, double sqi})?>
+      captureForCalibration({
+    bool simulate = false,
+    void Function(double progress, List<double> trace)? onProgress,
+  }) async {
+    if (_capturing) {
+      throw StateError('A capture is already running.');
+    }
+    _capturing = true;
+    try {
+      await _sampler.start();
+      final window = simulate || _controller == null
+          ? await _simulatedWindow(onProgress, null)
+          : await _cameraWindow(onProgress, null);
+      final sqi = const SqiCalculator().compute(window);
+      if (!sqi.accepted) return null;
+      final features =
+          const FeatureExtractor().extract(window.ppg, window.sampleRateHz);
+      if (features == null) return null;
+      return (
+        base: const PopulationModel().estimate(features),
+        features: features,
+        sqi: sqi.combined,
+      );
+    } finally {
+      _capturing = false;
+    }
+  }
+
+  /// Runs one full measurement.
+  ///
+  /// * [simulate] forces the synthetic waveform (VM / demo).
+  /// * [onProgress] receives 0–1 as the window fills, plus the live
+  ///   luminance trace for the waveform view.
+  /// * [onLiveHeartRate] receives a running HR estimate each second.
+  Future<CaptureOutcome> capture({
+    bool simulate = false,
+    void Function(double progress, List<double> trace)? onProgress,
+    void Function(double heartRateBpm)? onLiveHeartRate,
+    ActivityState activityState = ActivityState.resting,
+  }) async {
+    if (_capturing) {
+      throw StateError('A capture is already running.');
+    }
+    _capturing = true;
+    try {
+      await _sampler.start();
+      final window = simulate || _controller == null
+          ? await _simulatedWindow(onProgress, onLiveHeartRate)
+          : await _cameraWindow(onProgress, onLiveHeartRate);
+      return _evaluate(window, activityState);
+    } finally {
+      _capturing = false;
+    }
+  }
+
+  Future<CaptureWindow> _cameraWindow(
+    void Function(double, List<double>)? onProgress,
+    void Function(double)? onLiveHeartRate,
+  ) async {
+    final controller = _controller!;
+    final ppg = <double>[];
+    final trace = <double>[];
+    final completer = Completer<void>();
+    final startedAt = DateTime.now();
+    var lastHrReport = DateTime.now();
+
+    await controller.startImageStream((image) {
+      if (completer.isCompleted) return;
+      final luminance = _meanLuminance(image);
+      ppg.add(luminance);
+      trace.add(luminance);
+      if (trace.length > 300) trace.removeAt(0);
+      final elapsed = DateTime.now().difference(startedAt);
+      onProgress?.call(
+        (elapsed.inMilliseconds / captureDuration.inMilliseconds)
+            .clamp(0.0, 1.0),
+        List.of(trace),
+      );
+      if (DateTime.now().difference(lastHrReport).inSeconds >= 1 &&
+          ppg.length > 90) {
+        lastHrReport = DateTime.now();
+        final features = const FeatureExtractor()
+            .extract(ppg, 30); // camera stream is ~30 fps
+        if (features != null) onLiveHeartRate?.call(features.heartRateBpm);
+      }
+      if (elapsed >= captureDuration) completer.complete();
+    });
+
+    // Sensor sampling runs alongside the image stream.
+    final sensorFuture = _sampler.sampleFor(captureDuration);
+    await completer.future;
+    await controller.stopImageStream();
+    final sensor = await sensorFuture;
+
+    return CaptureWindow(
+      ppg: ppg,
+      sampleRateHz: ppg.length / captureDuration.inSeconds,
+      sensorSamples: sensor.samples,
+    );
+  }
+
+  Future<CaptureWindow> _simulatedWindow(
+    void Function(double, List<double>)? onProgress,
+    void Function(double)? onLiveHeartRate,
+  ) async {
+    const sampleRateHz = 30.0;
+    const heartRateBpm = 72.0;
+    final ppg = SyntheticPpg.generate(
+      heartRateBpm: heartRateBpm,
+      sampleRateHz: sampleRateHz,
+      durationSeconds: captureDuration.inSeconds.toDouble(),
+      noise: 0.015,
+    );
+    // Play the window back in real time so the UI (waveform, SQI
+    // meter, beating heart) behaves exactly like a real capture.
+    final sensorFuture = _sampler.sampleFor(captureDuration);
+    for (var i = 0; i < ppg.length; i += 15) {
+      onProgress?.call(
+        i / ppg.length,
+        ppg.sublist(0, math.min(i + 15, ppg.length)),
+      );
+      if (i % 90 == 0) onLiveHeartRate?.call(heartRateBpm);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    onProgress?.call(1.0, ppg);
+    final sensor = await sensorFuture;
+    // Simulated sensors: phone still on the table, finger on the
+    // lens, steady light — a clean window.
+    final simulatedSensors = List<SensorSample>.generate(
+      sensor.samples.length,
+      (i) => SensorSample(
+        timestampMs: DateTime.now().millisecondsSinceEpoch + i * 50,
+        accelX: 0.0,
+        accelY: 0.0,
+        accelZ: 9.81,
+        gyroX: 0.0,
+        gyroY: 0.0,
+        gyroZ: 0.0,
+        lux: 120.0,
+        proximityCm: 0.0,
+      ),
+    );
+    return CaptureWindow(
+      ppg: ppg,
+      sampleRateHz: sampleRateHz,
+      sensorSamples:
+          simulatedSensors.isEmpty ? sensor.samples : simulatedSensors,
+    );
+  }
+
+  /// Mean luminance of a YUV420 frame: the Y plane is the first
+  /// plane, one byte per pixel. A 1-in-16 subsample keeps the per-frame
+  /// cost trivial at 30 fps.
+  double _meanLuminance(CameraImage image) {
+    final plane = image.planes[0];
+    final bytes = plane.bytes;
+    var sum = 0;
+    var count = 0;
+    for (var i = 0; i < bytes.length; i += 16) {
+      sum += bytes[i];
+      count++;
+    }
+    return count == 0 ? 0 : sum / count;
+  }
+
+  /// SQI → features → model → reading (or rejection). Pure logic —
+  /// unit-tested without any camera.
+  CaptureOutcome _evaluate(CaptureWindow window, ActivityState state) =>
+      evaluateCaptureWindow(window, state, _calibration);
+
+  Future<void> dispose() async {
+    await closeCamera();
+    await _sampler.dispose();
+  }
+}
+
+/// Pure pipeline evaluation, kept outside the service so tests can
+/// drive it with synthetic windows (no camera, no clock).
+CaptureOutcome evaluateCaptureWindow(
+  CaptureWindow window,
+  ActivityState state,
+  CalibrationState calibration,
+) {
+  final sqi = const SqiCalculator().compute(window);
+  if (!sqi.accepted) {
+    return CaptureOutcome.rejected(
+      RejectedReading(
+        timestamp: DateTime.now(),
+        sqi: sqi.combined,
+        retryInstruction: sqi.retryInstruction,
+      ),
+    );
+  }
+  final features =
+      const FeatureExtractor().extract(window.ppg, window.sampleRateHz);
+  if (features == null) {
+    return CaptureOutcome.rejected(
+      RejectedReading(
+        timestamp: DateTime.now(),
+        sqi: 0.0,
+        retryInstruction:
+            'No clear pulse found — press your fingertip gently on the camera lens and try again.',
+      ),
+    );
+  }
+  final base = const PopulationModel().estimate(features);
+  final systolic = calibration.bias.correctSystolic(base.systolic);
+  final diastolic = calibration.bias.correctDiastolic(base.diastolic);
+
+  final drift = const DriftDetector().driftScore(calibration, features);
+  final confidence = readingConfidence(
+    sqi: sqi.combined,
+    calibrationAgeDays: calibration.calibrationAgeDays(),
+    calibrated: calibration.isCalibrated,
+    driftPenalty: drift * 0.15,
+  );
+
+  return CaptureOutcome.reading(
+    BpReading(
+      timestamp: DateTime.now(),
+      systolic: systolic,
+      diastolic: diastolic,
+      heartRate: features.heartRateBpm,
+      confidence: confidence,
+      sqi: sqi.combined,
+      state: state,
+      // -1 = never calibrated (UI shows "Not calibrated yet").
+      calibrationAgeDays:
+          calibration.isCalibrated ? calibration.calibrationAgeDays() : -1,
+      lowConfidence: sqi.verdict == SqiVerdict.acceptedLow,
+    ),
+  );
+}

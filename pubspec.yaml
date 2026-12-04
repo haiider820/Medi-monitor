@@ -1,0 +1,26 @@
+name: bp_estimation
+description: "Phone-sensor BP estimation — trend-monitoring blood-pressure estimates from camera PPG, fused with motion/light/proximity sensors and SQI-gated. Estimate only, not a diagnostic device."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.9.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Haider design kit (local path — same workspace, no network fetch).
+  haider_ui:
+    path: ../haider-design-kit/packages/haider_ui
+  camera: ^0.11.2
+  sensors_plus: ^6.1.0
+  shared_preferences: ^2.5.3
+  permission_handler: ^12.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
