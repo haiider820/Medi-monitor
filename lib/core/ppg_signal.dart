@@ -115,6 +115,48 @@ List<double> _butterworthHighPassFiltfilt(
   return backward.sublist(pad, pad + input.length);
 }
 
+/// What the raw luminance level says about finger / torch placement.
+/// Shared by the SQI contact score and by the live monitor on the
+/// capture screen, so the two never disagree about the same trace.
+///
+/// * [noLight] — mean < 10: the camera sees darkness. Torch off, or
+///   finger not over the flash, or the lens is covered with no light
+///   behind it. No pulse can be in this trace (the phone bug of
+///   2026-12-04: mean 1.8, range 0.2).
+/// * [saturated] — mean >= 250: luminance clipped at the top; the
+///   pulse is flattened by clipping.
+/// * [flat] — light is present but the trace barely moves (range
+///   < 0.5): finger may be on the lens but pressing too hard, or the
+///   signal is not varying.
+/// * [ok] — light present and the trace moves.
+enum LuminanceState { noLight, saturated, flat, ok }
+
+/// Mean luminance below this is darkness, not a finger on a lit lens.
+const noLightMeanThreshold = 10.0;
+
+/// Mean luminance at/above this is clipped.
+const saturatedMeanThreshold = 250.0;
+
+LuminanceState luminanceState(double mean, double range) {
+  if (mean < noLightMeanThreshold) return LuminanceState.noLight;
+  if (mean >= saturatedMeanThreshold) return LuminanceState.saturated;
+  if (range < 0.5) return LuminanceState.flat;
+  return LuminanceState.ok;
+}
+
+/// Short status line for the live monitor, e.g.
+/// "No light — check the torch is on and your fingertip covers the
+/// lens AND the flash".
+String luminanceStatusLabel(LuminanceState state) => switch (state) {
+      LuminanceState.noLight =>
+        'No light — check the torch is on and your fingertip covers the lens AND the flash',
+      LuminanceState.saturated =>
+        'Too bright — signal is clipped, ease finger pressure',
+      LuminanceState.flat =>
+        'Signal is flat — press your fingertip gently on the lens',
+      LuminanceState.ok => 'Finger detected — hold still',
+    };
+
 /// Basic stats of a raw capture window, for the on-screen diagnostics
 /// shown when a capture is rejected. If the phone ever fails again,
 /// these numbers say *why*: `min == max == 255` means the sensor is

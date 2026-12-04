@@ -198,9 +198,27 @@ class PpgCaptureService {
     _capturing = true;
     try {
       await _sampler.start();
-      final window = simulate || _controller == null
-          ? await _simulatedWindow(onProgress, onLiveHeartRate)
-          : await _cameraWindow(onProgress, onLiveHeartRate);
+      final isRealCamera = !simulate && _controller != null;
+      final window = isRealCamera
+          ? await _cameraWindow(onProgress, onLiveHeartRate)
+          : await _simulatedWindow(onProgress, onLiveHeartRate);
+      // No-light abort (phone bug, 2026-12-04: mean 1.8, range 0.2):
+      // a real-camera window that is still dark cannot contain a
+      // pulse, whatever SQI says. Say so plainly instead of the
+      // generic "no clear pulse" message after a full 20 seconds.
+      // Simulated windows are on a 0–1 scale and never take this path.
+      if (isRealCamera && isNoLightWindow(window)) {
+        final sqi = const SqiCalculator().compute(window);
+        return CaptureOutcome.rejected(
+          RejectedReading(
+            timestamp: DateTime.now(),
+            sqi: sqi.combined,
+            retryInstruction:
+                'No light is reaching the camera — check the torch is on and your fingertip covers the lens AND the flash, then try again.',
+            diagnostics: captureDiagnostics(window, sqi),
+          ),
+        );
+      }
       return _evaluate(window, activityState);
     } finally {
       _capturing = false;
@@ -250,6 +268,17 @@ class PpgCaptureService {
             const FeatureExtractor().extract(ppg, fps);
         if (features != null) onLiveHeartRate?.call(features.heartRateBpm);
       }
+      // Early no-light abort: 3 seconds of darkness is enough to
+      // know this window can never yield a pulse. Stop at ~5 s
+      // total instead of wasting the full 20 s. Checked once a
+      // second (every ~30 frames) so the per-frame cost stays nil.
+      if (measured.inSeconds >= 3 &&
+          ppg.length % 30 == 0 &&
+          ppg.isNotEmpty) {
+        final mean =
+            ppg.reduce((a, b) => a + b) / ppg.length;
+        if (mean < noLightMeanThreshold) completer.complete();
+      }
       if (measured >= captureDuration) completer.complete();
     });
 
@@ -258,6 +287,9 @@ class PpgCaptureService {
         _sampler.sampleFor(captureDuration + _warmUp);
     await completer.future;
     await controller.stopImageStream();
+    // If the window ended early (no-light abort), don't wait out
+    // the rest of the sensor window.
+    _sampler.requestStop();
     final sensor = await sensorFuture;
 
     return CaptureWindow(
@@ -342,8 +374,19 @@ class PpgCaptureService {
   }
 }
 
-/// Pure pipeline evaluation, kept outside the service so tests can
-/// drive it with synthetic windows (no camera, no clock).
+/// True when a window is darkness, not a fingertip on a lit lens:
+/// mean luminance below [noLightMeanThreshold]. Only call this for
+/// real-camera windows — simulated / normalised (0–1) traces have
+/// a mean below 10 by construction, so [PpgCaptureService.capture]
+/// guards this with `isRealCamera` and never calls it for them.
+/// (A dark real trace is mean ~1.8, range ~0.2; a lit fingertip
+/// is mean ~100–220.)
+bool isNoLightWindow(CaptureWindow window) {
+  if (window.ppg.isEmpty) return false;
+  final stats = ppgStats(window.ppg, window.sampleRateHz);
+  return stats.mean < noLightMeanThreshold;
+}
+
 /// Human-readable diagnostics for a rejected capture, so a phone
 /// screenshot of the rejection screen carries the numbers needed to
 /// tell saturation / flat trace / drift apart.

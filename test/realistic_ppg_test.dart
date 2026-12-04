@@ -12,6 +12,7 @@ import 'dart:math' as math;
 
 import 'package:bp_estimation/core/calibration.dart';
 import 'package:bp_estimation/core/features.dart';
+import 'package:bp_estimation/core/ppg_signal.dart';
 import 'package:bp_estimation/core/reading.dart';
 import 'package:bp_estimation/core/sqi.dart';
 import 'package:bp_estimation/services/ppg_capture.dart';
@@ -100,6 +101,66 @@ void main() {
     // screenshot shows the flat trace instead of just "try again".
     expect(outcome.rejected!.diagnostics, isNotNull);
     expect(outcome.rejected!.diagnostics, contains('range 0.0'));
+  });
+
+  test('bright real-scale window scores contact high despite far proximity',
+      () {
+    // The phone bug of 2026-12-04: proximity is on the FRONT, so it
+    // reads far (5 cm) while a finger is on the REAR camera. Contact
+    // must come from the lit trace, not from proximity.
+    final window = CaptureWindow(
+      ppg: realisticPpg(),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: List<SensorSample>.generate(
+        400,
+        (i) => SensorSample(
+          timestampMs: i * 50,
+          accelX: 0.0,
+          accelY: 0.0,
+          accelZ: 9.81,
+          gyroX: 0.0,
+          gyroY: 0.0,
+          gyroZ: 0.0,
+          lux: 120.0,
+          proximityCm: 5.0, // front sensor: far, finger is on the back
+        ),
+      ),
+    );
+    final sqi = const SqiCalculator().compute(window);
+    expect(sqi.contact, greaterThanOrEqualTo(0.9));
+    expect(sqi.accepted, isTrue);
+  });
+
+  test('dark real-scale window is a no-light window', () {
+    // Exactly the phone screenshot of 2026-12-04 17:40 PKT:
+    // mean 1.8, range 0.2, std 0.1, 600 frames at 30 fps.
+    final window = CaptureWindow(
+      ppg: List<double>.generate(
+        600,
+        (i) => 1.8 + (i % 2 == 0 ? 0.1 : -0.1),
+      ),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+    );
+    expect(isNoLightWindow(window), isTrue);
+    final outcome = evaluateCaptureWindow(
+      window,
+      ActivityState.resting,
+      CalibrationState.empty(),
+    );
+    expect(outcome.isReading, isFalse);
+    expect(outcome.rejected!.diagnostics, contains('mean 1.8'));
+  });
+
+  test('bright real-scale window is not a no-light window', () {
+    expect(isNoLightWindow(realisticWindow()), isFalse);
+  });
+
+  test('luminance state classifies dark / saturated / flat / ok', () {
+    expect(luminanceState(1.8, 0.2), LuminanceState.noLight);
+    expect(luminanceState(252.0, 1.0), LuminanceState.saturated);
+    expect(luminanceState(150.0, 0.2), LuminanceState.flat);
+    expect(luminanceState(150.0, 2.0), LuminanceState.ok);
   });
 
   test('rejected realistic-noise window carries diagnostics', () {

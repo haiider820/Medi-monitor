@@ -1,5 +1,10 @@
 /// Live PPG waveform view: the raw luminance trace scrolling during
 /// a capture, so the user can see their pulse as it is measured.
+///
+/// Note: the trace is auto-scaled to its own min–max, so a nearly
+/// flat trace still looks wavy. Always read the live mean/range
+/// shown next to it on the capture screen — those numbers, not the
+/// shape alone, say whether a pulse is really there.
 library;
 
 import 'dart:math' as math;

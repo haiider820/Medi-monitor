@@ -9,7 +9,10 @@ library;
 import 'package:flutter/material.dart';
 import 'package:haider_ui/haider_ui.dart';
 
+import 'dart:math' as math;
+
 import '../../app_state.dart';
+import '../../core/ppg_signal.dart';
 import '../../core/reading.dart';
 import '../../services/ppg_capture.dart';
 import '../widgets/beating_heart.dart';
@@ -231,6 +234,8 @@ class _CaptureScreenState extends State<CaptureScreen> {
         ),
         const SizedBox(height: HaiderSpacing.s24),
         WaveformView(trace: _trace),
+        const SizedBox(height: HaiderSpacing.s12),
+        _liveMonitor(),
         const SizedBox(height: HaiderSpacing.s16),
         if (_liveHeartRate != null)
           HaiderStat(
@@ -243,6 +248,53 @@ class _CaptureScreenState extends State<CaptureScreen> {
         const Text(
           'Keep your finger still on the lens. Moving or changing light will reject this reading.',
           style: HaiderText.body,
+        ),
+      ],
+    );
+  }
+
+  /// Live monitor (2026-12-04): the raw numbers behind the waveform,
+  /// updated every frame. The waveform above is auto-scaled to its
+  /// own min–max, so a flat trace still *looks* wavy — these numbers
+  /// are the truth: mean luminance, signal range, and whether a lit
+  /// fingertip is actually detected. Mean < 10 is darkness (torch
+  /// off / finger not over the flash); the capture aborts early on
+  /// that instead of wasting 20 seconds.
+  Widget _liveMonitor() {
+    if (_trace.isEmpty) {
+      return const Text(
+        'Waiting for camera frames…',
+        style: HaiderText.small,
+      );
+    }
+    final mean =
+        _trace.reduce((a, b) => a + b) / _trace.length;
+    final range =
+        _trace.reduce(math.max) - _trace.reduce(math.min);
+    final state = luminanceState(mean, range);
+    final isOk = state == LuminanceState.ok;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        HaiderBadge(
+          label: isOk ? 'Finger detected' : 'No finger detected',
+          kind: isOk
+              ? HaiderStatusKind.success
+              : HaiderStatusKind.warning,
+          icon: isOk
+              ? Icons.check_circle_rounded
+              : Icons.warning_rounded,
+        ),
+        const SizedBox(height: HaiderSpacing.s8),
+        Text(
+          'Live light ${mean.toStringAsFixed(1)} · '
+          'signal range ${range.toStringAsFixed(1)}',
+          style: HaiderText.small,
+        ),
+        const SizedBox(height: HaiderSpacing.s4),
+        Text(
+          luminanceStatusLabel(state),
+          style: HaiderText.small,
         ),
       ],
     );

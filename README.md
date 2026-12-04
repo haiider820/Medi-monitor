@@ -220,7 +220,7 @@ folders first if the build reuses stale output).
 Run on the VM with Flutter 3.35.2:
 
 - `flutter analyze` — no issues found.
-- `flutter test` — 38/38 passed (SQI scoring/gating, feature extraction
+- `flutter test` — 42/42 passed (SQI scoring/gating, feature extraction
   on synthetic waveforms, bias-layer fit, reject-below-threshold,
   calibration/drift, pipeline output contract, widget smoke test,
   light/dark theme contrast, switching, and persistence, plus the
@@ -240,6 +240,21 @@ Run on the VM with Flutter 3.35.2:
   by `test/realistic_ppg_test.dart`: a DC-150 + ±8 drift + ~2-unit
   pulse trace now yields ~72 bpm and a reading, while a saturated
   flat 255 trace is still rejected — with diagnostics attached.
+- Live-monitor + contact fix, 2026-12-04: the next phone test
+  (mean 1.8, range 0.2, SQI 53%) showed the camera seeing darkness
+  — no light at all — and contact stuck at 30% because the
+  proximity sensor is on the *front* of the phone and can never see
+  a finger on the rear camera. Contact now comes from the camera
+  trace itself on real scale (lit + moving = contact, dark = 0,
+  saturated = 0.2), proximity only as a fallback for normalised
+  traces. The capture screen now shows a live monitor during
+  measurement (Finger detected badge, live light mean + signal
+  range, plain-language status), and a dark window aborts early
+  after ~5 seconds with "No light is reaching the camera — check
+  the torch is on and your fingertip covers the lens AND the
+  flash" instead of wasting 20 seconds. The waveform view is
+  auto-scaled, so it is labelled as such — the live numbers next
+  to it are the truth.
 
 ## License
 

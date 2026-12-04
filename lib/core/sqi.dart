@@ -148,7 +148,12 @@ class SqiCalculator {
   SqiResult compute(CaptureWindow window) {
     final missing = <String>[];
     final motion = _motionScore(window.sensorSamples);
-    final contact = _contactScore(window.sensorSamples, missing);
+    final contact = _contactScore(
+      window.ppg,
+      window.sampleRateHz,
+      window.sensorSamples,
+      missing,
+    );
     final light = _lightScore(window.sensorSamples, missing);
     final periodicity = _periodicityScore(window.ppg, window.sampleRateHz);
 
@@ -189,10 +194,42 @@ class SqiCalculator {
     return (accelScore + gyroScore) / 2;
   }
 
-  /// Contact score — proximity-sensor stability. The finger covering
-  /// the camera reads "near" (0 cm on most sensors); a stable near
-  /// reading across the window scores high.
-  double _contactScore(List<SensorSample> samples, List<String> missing) {
+  /// Contact score — is a lit fingertip actually on the rear lens?
+  ///
+  /// Bug fix, 2026-12-04: the old score used the proximity sensor,
+  /// which sits on the *front* of the phone. It can never see a
+  /// finger on the *rear* camera, so on the real phone it always
+  /// read "far" (5 cm) and contact always scored 0.30 — SQI lost
+  /// 14 points on every capture, whatever the user did.
+  ///
+  /// The camera trace itself is the contact sensor now, on real
+  /// camera scale (max luminance > 10): a lit fingertip means light
+  /// reaching the sensor and a moving trace; darkness means no
+  /// light / no finger / torch off. Proximity is only used as a
+  /// fallback for low-max traces such as the synthetic test
+  /// waveform, where no absolute luminance exists. (A dark real
+  /// trace — mean ~1.8 — also falls through to proximity, but it
+  /// never reaches SQI: capture() aborts dark windows early with
+  /// the specific no-light message first.)
+  double _contactScore(
+    List<double> ppg,
+    double sampleRateHz,
+    List<SensorSample> samples,
+    List<String> missing,
+  ) {
+    if (ppg.isNotEmpty) {
+      final stats = ppgStats(ppg, sampleRateHz);
+      if (stats.max > 10) {
+        return switch (luminanceState(stats.mean, stats.range)) {
+          LuminanceState.noLight => 0.0,
+          LuminanceState.saturated => 0.2,
+          LuminanceState.flat => 0.3,
+          // A moving trace is contact; a barely-moving one is
+          // partial contact.
+          LuminanceState.ok => stats.range < 1.0 ? 0.6 : 1.0,
+        };
+      }
+    }
     final prox = samples
         .where((s) => s.proximityCm != null)
         .map((s) => s.proximityCm!)

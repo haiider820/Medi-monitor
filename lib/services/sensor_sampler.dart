@@ -36,6 +36,14 @@ class SensorSampler {
 
   bool _sampling = false;
   bool _watching = false;
+  bool _stopRequested = false;
+
+  /// Ask a running [sampleFor] to finish at the next 50 ms tick.
+  /// Used when a capture aborts early (e.g. no light) so the caller
+  /// is not stuck waiting out the full window.
+  void requestStop() {
+    _stopRequested = true;
+  }
 
   /// Start listening to the motion streams. Call once when the
   /// capture screen opens; the streams stay cheap while idle.
@@ -76,10 +84,12 @@ class SensorSampler {
     Duration duration,
   ) async {
     _sampling = true;
+    _stopRequested = false;
     final samples = <SensorSample>[];
     final startedAt = DateTime.now().millisecondsSinceEpoch;
     final endAt = startedAt + duration.inMilliseconds;
-    while (DateTime.now().millisecondsSinceEpoch < endAt) {
+    while (DateTime.now().millisecondsSinceEpoch < endAt &&
+        !_stopRequested) {
       samples.add(SensorSample(
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         accelX: _accelX,
