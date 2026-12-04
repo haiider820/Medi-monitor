@@ -255,6 +255,18 @@ Run on the VM with Flutter 3.35.2:
   flash" instead of wasting 20 seconds. The waveform view is
   auto-scaled, so it is labelled as such — the live numbers next
   to it are the truth.
+- Torch hardening, 2026-12-04: the next phone test still showed
+  darkness (mean 4.8, range 2.1, 601 frames, old "No clear pulse"
+  message) — which proves that test ran the OLD build, because the
+  fix above aborts a dark window after ~150 frames with the
+  "No light" message. Two suspects in the camera setup were also
+  removed: the manual -1.0 exposure offset (it can only darken the
+  frame; auto-exposure settles then locks instead) and a possible
+  torch reset when the image stream starts (the torch is now
+  re-asserted right after the stream starts). The live monitor
+  also starts showing the light level during the 2 s warm-up now,
+  so placement can be fixed in the first seconds instead of after
+  a 20 s rejection.
 
 ## License
 

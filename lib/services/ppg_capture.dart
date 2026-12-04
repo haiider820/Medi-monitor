@@ -112,18 +112,15 @@ class PpgCaptureService {
       // 2026-12-04). With auto-exposure left on, the camera fights
       // the pulse: it dims the frame as blood volume rises and
       // brightens it as it falls, cancelling the very signal PPG
-      // needs — and with the torch on a fingertip it can also clip
-      // the luminance to 255, leaving a flat trace with no pulse
-      // at all. So: pull the exposure down a stop to stay off the
-      // clip, let it settle, then lock exposure + focus. Each step
-      // is best-effort — a device that does not support it keeps
-      // working, just without the lock.
-      try {
-        final minOffset = await _controller!.getMinExposureOffset();
-        final maxOffset = await _controller!.getMaxExposureOffset();
-        final offset = (-1.0).clamp(minOffset, maxOffset);
-        await _controller!.setExposureOffset(offset);
-      } catch (_) {}
+      // needs. So let auto-exposure settle with the torch on, then
+      // lock exposure + focus at whatever it chose.
+      //
+      // Deliberately NO manual exposure offset any more (removed
+      // 2026-12-04): the -1.0 stop from the previous fix can only
+      // darken the frame, never brighten it, and it is a suspect in
+      // the dark traces (mean 1.8, then 4.8) — auto-exposure already
+      // compensates for a bright fingertip before the lock, so the
+      // offset bought clipping protection at the price of darkness.
       await Future<void>.delayed(const Duration(milliseconds: 700));
       try {
         await _controller!.setExposureMode(ExposureMode.locked);
@@ -245,9 +242,18 @@ class PpgCaptureService {
     await controller.startImageStream((image) {
       if (completer.isCompleted) return;
       final elapsed = DateTime.now().difference(startedAt);
-      // Warm-up: discard, don't count, don't show.
-      if (elapsed < _warmUp) return;
       final luminance = _meanLuminance(image);
+      // Warm-up: don't count the frame in the measurement, but DO
+      // show it in the live monitor — the user must see the light
+      // level from second 1 (mean < 10 = darkness) and be able to
+      // fix finger/flash placement before the window even starts,
+      // instead of waiting 20 s for a rejection.
+      if (elapsed < _warmUp) {
+        trace.add(luminance);
+        if (trace.length > 300) trace.removeAt(0);
+        onProgress?.call(0.0, List.of(trace));
+        return;
+      }
       ppg.add(luminance);
       trace.add(luminance);
       if (trace.length > 300) trace.removeAt(0);
@@ -281,6 +287,13 @@ class PpgCaptureService {
       }
       if (measured >= captureDuration) completer.complete();
     });
+    // Re-assert the torch after the stream starts: on some devices
+    // starting the image stream resets the flash mode, so a torch
+    // set only in openCamera() can silently go out — the camera
+    // then records darkness (mean ~2–5) for the whole window.
+    try {
+      await controller.setFlashMode(FlashMode.torch);
+    } catch (_) {}
 
     // Sensor sampling runs alongside the image stream.
     final sensorFuture =

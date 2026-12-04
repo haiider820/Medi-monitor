@@ -150,6 +150,11 @@ class _CaptureScreenState extends State<CaptureScreen> {
           'The flash lights your finger so the camera can see your pulse. Hold the phone still for 20 seconds.',
           style: HaiderText.body,
         ),
+        const SizedBox(height: HaiderSpacing.s8),
+        const Text(
+          'Before starting, check the flash on the back is actually lit — if it is off, the live light number during measurement will stay under 10 and the reading will fail.',
+          style: HaiderText.body,
+        ),
         const SizedBox(height: HaiderSpacing.s24),
         const Text('How are you right now?', style: HaiderText.section),
         const SizedBox(height: HaiderSpacing.s12),
