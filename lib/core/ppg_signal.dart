@@ -144,6 +144,19 @@ LuminanceState luminanceState(double mean, double range) {
   return LuminanceState.ok;
 }
 
+/// Whether a fingertip is on the lens, from light alone. The torch
+/// is on during a measurement, so light reaching the sensor means
+/// the lens is covered by the lit fingertip.
+///
+/// Presence is NOT variation — this is the phone bug of 2026-12-04
+/// 19:19 PKT: a hard-pressed finger gives a straight-line trace
+/// (range < 0.5) but IS on the lens; the old live-monitor badge
+/// called that "No finger detected" because it keyed off the
+/// [LuminanceState] instead of the light level. A flat trace means
+/// "no pulse variation", never "no finger" — periodicity, not
+/// presence, must reject it.
+bool fingerPresent(double mean) => mean >= noLightMeanThreshold;
+
 /// Short status line for the live monitor, e.g.
 /// "No light — check the torch is on and your fingertip covers the
 /// lens AND the flash".
@@ -153,7 +166,7 @@ String luminanceStatusLabel(LuminanceState state) => switch (state) {
       LuminanceState.saturated =>
         'Too bright — signal is clipped, ease finger pressure',
       LuminanceState.flat =>
-        'Signal is flat — press your fingertip gently on the lens',
+        'Signal is flat — rest your fingertip lightly on the lens, don\'t press hard',
       LuminanceState.ok => 'Finger detected — hold still',
     };
 

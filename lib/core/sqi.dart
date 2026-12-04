@@ -211,6 +211,14 @@ class SqiCalculator {
   /// trace — mean ~1.8 — also falls through to proximity, but it
   /// never reaches SQI: capture() aborts dark windows early with
   /// the specific no-light message first.)
+  ///
+  /// Correction, 2026-12-04 19:19 PKT: contact measures PRESENCE,
+  /// not pulse quality. A hard-pressed finger is on the lens but
+  /// gives a flat trace (range < 0.5) — the old score gave that
+  /// 0.3, i.e. "no finger", which is the same lie the live-monitor
+  /// badge told. A flat-but-lit trace scores 0.6 (present, weak
+  /// variation) and a saturated one 0.5 (present, clipped); the
+  /// missing pulse is periodicity's job to reject, not contact's.
   double _contactScore(
     List<double> ppg,
     double sampleRateHz,
@@ -222,8 +230,8 @@ class SqiCalculator {
       if (stats.max > 10) {
         return switch (luminanceState(stats.mean, stats.range)) {
           LuminanceState.noLight => 0.0,
-          LuminanceState.saturated => 0.2,
-          LuminanceState.flat => 0.3,
+          LuminanceState.saturated => 0.5,
+          LuminanceState.flat => 0.6,
           // A moving trace is contact; a barely-moving one is
           // partial contact.
           LuminanceState.ok => stats.range < 1.0 ? 0.6 : 1.0,

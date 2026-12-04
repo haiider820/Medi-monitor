@@ -304,4 +304,63 @@ void main() {
     expect(outcome.rejected!.retryInstruction, contains('gently'));
     expect(outcome.rejected!.retryInstruction, contains('flash'));
   });
+
+  test('fingerPresent: lit means present, dark means absent', () {
+    expect(fingerPresent(62.8), isTrue);
+    expect(fingerPresent(252.0), isTrue);
+    expect(fingerPresent(1.8), isFalse);
+    expect(fingerPresent(9.9), isFalse);
+    expect(fingerPresent(10.0), isTrue);
+  });
+
+  test('Haider 2026-12-04 19:19 straight line: lit flat trace is a present finger, still no reading',
+      () {
+    // His words: "Pulse nhi aati jab press kr k rakhu to / Straight
+    // line". A hard-pressed finger is ON the lens but gives a flat
+    // trace — the old code scored contact 0.3 and the badge said
+    // "No finger detected". Contact must say present (0.6); the
+    // missing pulse is periodicity's job, and the rejection must
+    // say to ease pressure, not to place the finger.
+    //
+    // NOTE: the trace is white noise around the DC, NOT an
+    // alternating +/- pattern — a perfectly alternating signal is
+    // a 15 Hz square wave whose even-lag autocorrelation is ~1,
+    // so it scores fake periodicity 0.77; real sensor noise is
+    // white and scores ~0.08.
+    final noise = gaussianNoise(0.05, 7);
+    final window = CaptureWindow(
+      ppg: List<double>.generate(600, (i) => 62.8 + noise[i]),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+    );
+    final sqi = const SqiCalculator().compute(window);
+    expect(sqi.contact, greaterThanOrEqualTo(0.6));
+    expect(sqi.periodicity, lessThan(0.15));
+    final outcome = evaluateCaptureWindow(
+      window,
+      ActivityState.resting,
+      CalibrationState.empty(),
+    );
+    expect(outcome.isReading, isFalse);
+    expect(outcome.rejected!.retryInstruction, contains('gently'));
+    expect(outcome.rejected!.retryInstruction, contains('flash'));
+  });
+
+  test('saturated flat trace scores contact as present, still no reading',
+      () {
+    final noise = gaussianNoise(0.05, 7);
+    final window = CaptureWindow(
+      ppg: List<double>.generate(600, (i) => 252.0 + noise[i]),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+    );
+    final sqi = const SqiCalculator().compute(window);
+    expect(sqi.contact, greaterThanOrEqualTo(0.5));
+    final outcome = evaluateCaptureWindow(
+      window,
+      ActivityState.resting,
+      CalibrationState.empty(),
+    );
+    expect(outcome.isReading, isFalse);
+  });
 }

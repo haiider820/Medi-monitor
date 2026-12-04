@@ -286,7 +286,13 @@ class _CaptureScreenState extends State<CaptureScreen> {
     final range =
         _trace.reduce(math.max) - _trace.reduce(math.min);
     final state = luminanceState(mean, range);
-    final isOk = state == LuminanceState.ok;
+    // The badge is about PRESENCE, not variation: a hard-pressed
+    // finger is on the lens but gives a flat trace, and the old
+    // badge called that "No finger detected" (phone bug,
+    // 2026-12-04 19:19 PKT). Light reaching the sensor means the
+    // lens is covered; the flat/clipped guidance lives in the
+    // status line below.
+    final isOk = fingerPresent(mean);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
