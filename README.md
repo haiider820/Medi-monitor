@@ -74,19 +74,22 @@ android/app/src/main/kotlin/.../MainActivity.kt
 
 ## Design
 
-Built from the Haider design kit (`packages/haider_ui`): dark theme,
-Plus Jakarta Sans, spacing scale 4/8/12/16/24/32/48, one primary +
-one accent, surfaces + hairlines (no shadows/gradients). The living
-thing is an app-made beating heart (`CustomPainter`) — idle at 60 bpm,
-live HR during capture, happy bounce on a good reading. See
+Built from the Haider design kit (`packages/haider_ui`): dark theme
+by default, light theme available — same plum/violet/orange identity,
+System / Light / Dark toggle in Settings (saved on the phone, applied
+on launch). Plus Jakarta Sans, spacing scale 4/8/12/16/24/32/48, one
+primary + one accent, surfaces + hairlines (no shadows/gradients). The
+living thing is an app-made beating heart (`CustomPainter`) — idle at
+60 bpm, live HR during capture, happy bounce on a good reading. See
 `APP_BRIEF.md` for the research summary and screen list.
 
 ## Verification (VM, Flutter 3.35.2)
 
 - `flutter analyze` — **No issues found**
-- `flutter test` — **28/28 passed** (SQI scoring/gating, feature
+- `flutter test` — **33/33 passed** (SQI scoring/gating, feature
   extraction on synthetic waveforms, bias-layer fit, reject-below-
-  threshold, calibration/drift, pipeline contract, widget smoke test)
+  threshold, calibration/drift, pipeline contract, widget smoke test,
+  light/dark theme contrast + switching + persistence)
 - APK build was **not** attempted on the VM (Gradle daemon IPC is
   broken in this sandbox) — build on the PC.
 - Screenshot loop (RECIPES.md §6) still open: check the screens on a

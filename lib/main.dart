@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:haider_ui/haider_ui.dart';
 
 import 'app_state.dart';
-import 'core/palette.dart';
+import 'core/theme.dart';
 import 'ui/screens/splash_screen.dart';
 
 void main() async {
@@ -19,11 +19,16 @@ class PulseCheckApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'PulseCheck',
-      theme: HaiderTheme.fromPalette(BpPalette.palette),
-      debugShowCheckedModeBanner: false,
-      home: SplashScreen(state: state),
+    return ListenableBuilder(
+      listenable: state,
+      builder: (context, _) => MaterialApp(
+        title: 'PulseCheck',
+        theme: BpTheme.light,
+        darkTheme: BpTheme.dark,
+        themeMode: state.themeMode,
+        debugShowCheckedModeBanner: false,
+        home: SplashScreen(state: state),
+      ),
     );
   }
 }

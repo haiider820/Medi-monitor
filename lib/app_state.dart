@@ -2,7 +2,7 @@
 /// held in memory. Everything is stored locally (see reading_store).
 library;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 
 import '../core/calibration.dart';
 import '../core/features.dart';
@@ -19,13 +19,35 @@ class AppState extends ChangeNotifier {
   bool onboarded = false;
   bool loaded = false;
 
+  /// The user's theme choice. System is the default; the choice is
+  /// persisted and applied on launch.
+  ThemeMode themeMode = ThemeMode.system;
+
   BpReading? get latest => readings.isEmpty ? null : readings.first;
 
   Future<void> load() async {
     readings = await _store.loadReadings();
     calibration = await _store.loadCalibration();
     onboarded = await _store.isOnboarded;
+    themeMode = _parseThemeMode(await _store.loadThemeMode());
     loaded = true;
+    notifyListeners();
+  }
+
+  static ThemeMode _parseThemeMode(String? raw) => switch (raw) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      };
+
+  /// Saves the theme choice and applies it immediately.
+  Future<void> setThemeMode(ThemeMode mode) async {
+    themeMode = mode;
+    await _store.saveThemeMode(switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    });
     notifyListeners();
   }
 

@@ -16,6 +16,10 @@ class ReadingStore {
   static const _readingsKey = 'bp_readings_v1';
   static const _calibrationKey = 'bp_calibration_v1';
   static const _onboardedKey = 'bp_onboarded_v1';
+  static const _themeModeKey = 'bp_theme_mode_v1';
+
+  /// The saved theme choice: 'light', 'dark' or 'system' (null when
+  /// the user never picked — System is the default).
 
   /// Most recent 200 readings are kept; older ones are dropped.
   static const maxStoredReadings = 200;
@@ -70,7 +74,18 @@ class ReadingStore {
     await prefs.setBool(_onboardedKey, true);
   }
 
+  Future<String?> loadThemeMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_themeModeKey);
+  }
+
+  Future<void> saveThemeMode(String mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeModeKey, mode);
+  }
+
   /// Deletes all readings and calibration data (Settings screen).
+  /// The theme choice is a setting, not health data, so it is kept.
   Future<void> clearAll() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_readingsKey);

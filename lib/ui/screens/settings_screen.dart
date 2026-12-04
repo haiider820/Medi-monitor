@@ -35,6 +35,29 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: HaiderSpacing.s24),
+          HaiderSection(
+            title: 'Appearance',
+            child: ListenableBuilder(
+              listenable: state,
+              builder: (context, _) => Wrap(
+                spacing: HaiderSpacing.s8,
+                runSpacing: HaiderSpacing.s8,
+                children: [
+                  for (final mode in ThemeMode.values)
+                    HaiderChoiceChip(
+                      label: switch (mode) {
+                        ThemeMode.system => 'System',
+                        ThemeMode.light => 'Light',
+                        ThemeMode.dark => 'Dark',
+                      },
+                      selected: state.themeMode == mode,
+                      onSelected: (_) => state.setThemeMode(mode),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: HaiderSpacing.s24),
           const HaiderSection(
             title: 'Your data',
             child: HaiderCard(

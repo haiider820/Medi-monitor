@@ -60,15 +60,13 @@ class _SplashScreenState extends State<SplashScreen> {
               const SizedBox(height: HaiderSpacing.s8),
               Text(
                 'Your BP trend, honestly estimated.',
-                style: HaiderText.muted,
+                style: HaiderText.muted.copyWith(color: palette.inkMuted),
                 textAlign: TextAlign.center,
               ),
               const Spacer(),
               Text(
                 'Estimate only — not a diagnostic device.',
-                style: HaiderText.label.copyWith(
-                  color: HaiderPalette.mutedText,
-                ),
+                style: HaiderText.label.copyWith(color: palette.inkMuted),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: HaiderSpacing.s16),
