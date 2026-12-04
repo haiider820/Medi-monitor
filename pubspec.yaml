@@ -21,6 +21,10 @@ dependencies:
   sensors_plus: ^6.1.0
   shared_preferences: ^2.5.3
   permission_handler: ^12.0.3
+  # Trace export (phone diagnosis, 2026-12-04): save the raw capture
+  # as CSV and share it from the rejection screen.
+  path_provider: ^2.1.5
+  share_plus: ^10.1.4
 
 dev_dependencies:
   flutter_test:
