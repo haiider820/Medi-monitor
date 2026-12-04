@@ -63,6 +63,15 @@ class PpgCaptureService {
   CameraController? _controller;
   bool _capturing = false;
 
+  /// The most recent capture window + SQI, kept so the rejection
+  /// screen can export the raw trace for diagnosis (see
+  /// trace_export.dart). Null until the first capture finishes.
+  CaptureWindow? _lastWindow;
+  SqiResult? _lastSqi;
+
+  CaptureWindow? get lastWindow => _lastWindow;
+  SqiResult? get lastSqi => _lastSqi;
+
   bool get isSimulated => _controller == null;
 
   void updateCalibration(CalibrationState calibration) {
@@ -161,7 +170,7 @@ class PpgCaptureService {
       await _sampler.start();
       final window = simulate || _controller == null
           ? await _simulatedWindow(onProgress, null)
-          : await _cameraWindow(onProgress, null);
+          : await _cameraWindow(onProgress, null, null);
       final sqi = const SqiCalculator().compute(window);
       if (!sqi.accepted) return null;
       final features =
@@ -187,6 +196,7 @@ class PpgCaptureService {
     bool simulate = false,
     void Function(double progress, List<double> trace)? onProgress,
     void Function(double heartRateBpm)? onLiveHeartRate,
+    void Function(double pulseStrength)? onLivePulseStrength,
     ActivityState activityState = ActivityState.resting,
   }) async {
     if (_capturing) {
@@ -197,8 +207,12 @@ class PpgCaptureService {
       await _sampler.start();
       final isRealCamera = !simulate && _controller != null;
       final window = isRealCamera
-          ? await _cameraWindow(onProgress, onLiveHeartRate)
+          ? await _cameraWindow(
+              onProgress, onLiveHeartRate, onLivePulseStrength)
           : await _simulatedWindow(onProgress, onLiveHeartRate);
+      // Keep the window for trace export (rejection screen).
+      _lastWindow = window;
+      _lastSqi = const SqiCalculator().compute(window);
       // No-light abort (phone bug, 2026-12-04: mean 1.8, range 0.2):
       // a real-camera window that is still dark cannot contain a
       // pulse, whatever SQI says. Say so plainly instead of the
@@ -231,6 +245,7 @@ class PpgCaptureService {
   Future<CaptureWindow> _cameraWindow(
     void Function(double, List<double>)? onProgress,
     void Function(double)? onLiveHeartRate,
+    void Function(double)? onLivePulseStrength,
   ) async {
     final controller = _controller!;
     final ppg = <double>[];
@@ -273,6 +288,16 @@ class PpgCaptureService {
         final features =
             const FeatureExtractor().extract(ppg, fps);
         if (features != null) onLiveHeartRate?.call(features.heartRateBpm);
+        // Live pulse strength: the same autocorrelation the
+        // extractor gates on, reported even when it is too weak to
+        // yield beats — so the user can ease finger pressure while
+        // measuring instead of waiting 20 s for a rejection.
+        // Needs >= 4 s of data (pulseStrength returns 0 before that).
+        if (ppg.length > 120) {
+          onLivePulseStrength?.call(
+            FeatureExtractor.pulseStrength(ppg, fps),
+          );
+        }
       }
       // Early no-light abort: 3 seconds of darkness is enough to
       // know this window can never yield a pulse. Stop at ~5 s
@@ -293,6 +318,19 @@ class PpgCaptureService {
     // then records darkness (mean ~2–5) for the whole window.
     try {
       await controller.setFlashMode(FlashMode.torch);
+    } catch (_) {}
+    // Re-lock exposure + focus after the torch re-assert: on some
+    // devices changing the flash mode resets auto-exposure, silently
+    // unlocking the lock set in openCamera(). The camera then hunts
+    // exposure in steps for the whole window — the steps bury the
+    // pulse (the 2026-12-04 phone trace: lit, still, periodicity
+    // 7%) while the mean stays lit, so nothing aborts early. The
+    // 2 s warm-up discards the re-lock settle frames.
+    try {
+      await controller.setExposureMode(ExposureMode.locked);
+    } catch (_) {}
+    try {
+      await controller.setFocusMode(FocusMode.locked);
     } catch (_) {}
 
     // Sensor sampling runs alongside the image stream.
@@ -433,12 +471,22 @@ CaptureOutcome evaluateCaptureWindow(
   final features =
       const FeatureExtractor().extract(window.ppg, window.sampleRateHz);
   if (features == null) {
+    // A lit window with no beats means the pulse itself is missing
+    // from the signal — light and finger are fine, so "press gently
+    // on the lens" is the wrong advice. The usual cause is pressing
+    // too hard (it squeezes the blood out of the fingertip) or the
+    // flash not actually lighting the finger. Say that plainly
+    // (phone bug, 2026-12-04 18:50 PKT: mean 62.8, contact 100,
+    // periodicity 7%).
+    final stats = ppgStats(window.ppg, window.sampleRateHz);
+    final litNoPulse = stats.mean >= noLightMeanThreshold;
     return CaptureOutcome.rejected(
       RejectedReading(
         timestamp: DateTime.now(),
         sqi: sqi.combined,
-        retryInstruction:
-            'No clear pulse found — press your fingertip gently on the camera lens and try again.',
+        retryInstruction: litNoPulse
+            ? 'No pulse visible even though light and finger are detected — press much more gently (hard pressure blocks blood flow) and make sure your fingertip covers the flash too, then try again.'
+            : 'No clear pulse found — press your fingertip gently on the camera lens and try again.',
         diagnostics: captureDiagnostics(window, sqi),
       ),
     );

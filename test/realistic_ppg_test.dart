@@ -50,6 +50,29 @@ CaptureWindow realisticWindow({double heartRateBpm = 72}) =>
       sensorSamples: cleanWindow().sensorSamples,
     );
 
+/// Gaussian white noise (Box-Muller, fixed seed → deterministic).
+List<double> gaussianNoise(double std, int seed) {
+  final random = math.Random(seed);
+  return List<double>.generate(600, (_) {
+    final u1 = 1.0 - random.nextDouble();
+    final u2 = random.nextDouble();
+    return std * math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * u2);
+  });
+}
+
+/// Pulse component scaled to a [peakAmp] peak amplitude (units of
+/// luminance), at [heartRateBpm].
+List<double> pulseComponent(double peakAmp, {double heartRateBpm = 72}) {
+  final clean = SyntheticPpg.generate(
+    heartRateBpm: heartRateBpm,
+    sampleRateHz: testSampleRateHz,
+    durationSeconds: 20,
+    noise: 0.0,
+  );
+  final mean = clean.reduce((a, b) => a + b) / clean.length;
+  return clean.map((v) => (v - mean) * (peakAmp / 0.4)).toList();
+}
+
 void main() {
   const extractor = FeatureExtractor();
 
@@ -178,5 +201,107 @@ void main() {
     expect(outcome.isReading, isFalse);
     expect(outcome.rejected!.diagnostics, contains('frames 600'));
     expect(outcome.rejected!.diagnostics, contains('SQI'));
+  });
+
+  test('Haider 2026-12-04 18:50 screenshot: noise-only at DC 62.8 scores ~7% periodicity and yields no reading',
+      () {
+    // Exact screenshot stats: frames 602, mean 62.8, range 8.9,
+    // std 1.5, SQI periodicity 7%. Pure white noise reproduces
+    // them — a lit, still window carrying no pulse at all.
+    final noise = gaussianNoise(1.5, 5);
+    final ppg = List<double>.generate(600, (i) => 62.8 + noise[i]);
+    final stats = ppgStats(ppg, testSampleRateHz);
+    expect(stats.mean, closeTo(62.8, 0.5));
+    expect(stats.range, closeTo(8.9, 1.5));
+    expect(stats.std, closeTo(1.5, 0.3));
+    final window = CaptureWindow(
+      ppg: ppg,
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+    );
+    final sqi = const SqiCalculator().compute(window);
+    expect(sqi.periodicity, lessThan(0.15));
+    expect(extractor.extract(ppg, testSampleRateHz), isNull);
+    final outcome = evaluateCaptureWindow(
+      window,
+      ActivityState.resting,
+      CalibrationState.empty(),
+    );
+    expect(outcome.isReading, isFalse);
+  });
+
+  test('exposure-step trace buries a real pulse (periodicity < 0.25, no reading)',
+      () {
+    // Camera hunting exposure in steps: baseline jumps of several
+    // units at irregular times. The steps are aperiodic, so the
+    // autocorrelation collapses even though a 72 bpm pulse is in
+    // the trace — this is what the torch re-assert re-lock fixes
+    // at the source (see ppg_capture.dart).
+    final pulse = pulseComponent(1.0);
+    final noise = gaussianNoise(0.5, 2);
+    final ppg = List<double>.generate(600, (i) {
+      final step = i < 200 ? 0.0 : (i < 350 ? 4.0 : (i < 500 ? -3.0 : 2.0));
+      return 62.8 + step + pulse[i] + noise[i];
+    });
+    final sqi = const SqiCalculator().compute(CaptureWindow(
+      ppg: ppg,
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+    ));
+    expect(sqi.periodicity, lessThan(0.25));
+    expect(extractor.extract(ppg, testSampleRateHz), isNull);
+  });
+
+  test('steps plus weak pulse yields no reading', () {
+    final pulse = pulseComponent(0.5);
+    final noise = gaussianNoise(0.5, 7);
+    final ppg = List<double>.generate(600, (i) {
+      final step = i < 200 ? 0.0 : (i < 350 ? 4.0 : (i < 500 ? -3.0 : 2.0));
+      return 62.8 + step + pulse[i] + noise[i];
+    });
+    expect(extractor.extract(ppg, testSampleRateHz), isNull);
+  });
+
+  test('weak pulse 0.5 on noise 1.0 still yields a reading (gate is not too tight)',
+      () {
+    final pulse = pulseComponent(0.5);
+    final noise = gaussianNoise(1.0, 3);
+    final ppg =
+        List<double>.generate(600, (i) => 62.8 + pulse[i] + noise[i]);
+    final features = extractor.extract(ppg, testSampleRateHz);
+    expect(features, isNotNull);
+    expect(features!.heartRateBpm, closeTo(72, 6));
+  });
+
+  test('pulseStrength: clean pulse high, noise-only low', () {
+    expect(
+      FeatureExtractor.pulseStrength(realisticPpg(), testSampleRateHz),
+      greaterThan(0.5),
+    );
+    final noise = gaussianNoise(1.5, 5);
+    final noisy =
+        List<double>.generate(600, (i) => 62.8 + noise[i]);
+    expect(
+      FeatureExtractor.pulseStrength(noisy, testSampleRateHz),
+      lessThan(0.15),
+    );
+  });
+
+  test('lit no-pulse window is rejected with the gentle-pressure instruction',
+      () {
+    final noise = gaussianNoise(1.5, 5);
+    final window = CaptureWindow(
+      ppg: List<double>.generate(600, (i) => 62.8 + noise[i]),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+    );
+    final outcome = evaluateCaptureWindow(
+      window,
+      ActivityState.resting,
+      CalibrationState.empty(),
+    );
+    expect(outcome.isReading, isFalse);
+    expect(outcome.rejected!.retryInstruction, contains('gently'));
+    expect(outcome.rejected!.retryInstruction, contains('flash'));
   });
 }

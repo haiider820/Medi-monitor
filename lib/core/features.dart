@@ -176,10 +176,28 @@ class FeatureExtractor {
     );
   }
 
+  /// Pulse strength of a raw trace: strongest normalised
+  /// autocorrelation in the 40–180 bpm band after preprocessing.
+  /// ~0.7+ for a clean pulse, ~0 for white noise or a flat trace.
+  /// The live monitor reports this every second while measuring, so
+  /// the user can see (and fix) a missing pulse before the 20 s
+  /// window ends — the phone bug of 2026-12-04 18:50 PKT, where a
+  /// lit, still window (mean 62.8, contact 100) carried no pulse
+  /// at all (periodicity 7%) and the user only found out after a
+  /// full wasted window.
+  static double pulseStrength(List<double> ppg, double sampleRateHz) {
+    if (ppg.length < sampleRateHz * 4) return 0.0;
+    return _bestAutocorrelation(
+      preprocessPpg(ppg, sampleRateHz),
+      sampleRateHz,
+    );
+  }
+
   /// Strongest normalised autocorrelation in the plausible heart-rate
   /// band (40–180 bpm). ~0.7+ for a clean pulse, ~0 for white noise
   /// or a flat trace. Same measure the SQI periodicity score uses.
-  double _bestAutocorrelation(List<double> signal, double sampleRateHz) {
+  static double _bestAutocorrelation(
+      List<double> signal, double sampleRateHz) {
     final energy =
         signal.fold<double>(0, (sum, v) => sum + v * v);
     if (energy <= 0) return 0.0;

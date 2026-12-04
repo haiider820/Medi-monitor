@@ -1,13 +1,13 @@
 /// Live PPG waveform view: the raw luminance trace scrolling during
 /// a capture, so the user can see their pulse as it is measured.
 ///
-/// Note: the trace is auto-scaled to its own min–max, so a nearly
-/// flat trace still looks wavy. Always read the live mean/range
-/// shown next to it on the capture screen — those numbers, not the
-/// shape alone, say whether a pulse is really there.
+/// Fixed scale, not auto-scaled (changed 2026-12-04): the trace is
+/// plotted as deviation from its own mean, clipped to ±6 luminance
+/// units. A real pulse is ~1–3 units, so it shows as a modest wave;
+/// a flat trace is a flat line. The old auto-scale to min–max made
+/// a 0.2-range noise trace look like a strong pulse, which is
+/// exactly what misled the phone diagnosis twice.
 library;
-
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -54,17 +54,17 @@ class _WaveformPainter extends CustomPainter {
       Paint()..color = muted,
     );
     if (trace.length < 2) return;
-    final minValue = trace.reduce(math.min);
-    final maxValue = trace.reduce(math.max);
-    final range = (maxValue - minValue).abs() < 1e-9
-        ? 1.0
-        : maxValue - minValue;
+    // Fixed ±6-unit window around the trace mean: deviation from
+    // the mean, clipped, so amplitude is honest (see file doc).
+    final mean =
+        trace.reduce((a, b) => a + b) / trace.length;
+    const halfWindow = 6.0;
     final path = Path();
     for (var i = 0; i < trace.length; i++) {
       final x = i / (trace.length - 1) * size.width;
-      final y = size.height -
-          8 -
-          ((trace[i] - minValue) / range) * (size.height - 16);
+      final deviation =
+          ((trace[i] - mean) / halfWindow).clamp(-1.0, 1.0);
+      final y = size.height / 2 - deviation * (size.height / 2 - 8);
       if (i == 0) {
         path.moveTo(x, y);
       } else {

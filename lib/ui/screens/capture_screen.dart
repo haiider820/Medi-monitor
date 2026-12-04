@@ -11,10 +11,13 @@ import 'package:haider_ui/haider_ui.dart';
 
 import 'dart:math' as math;
 
+import 'package:share_plus/share_plus.dart';
+
 import '../../app_state.dart';
 import '../../core/ppg_signal.dart';
 import '../../core/reading.dart';
 import '../../services/ppg_capture.dart';
+import '../../services/trace_export.dart';
 import '../widgets/beating_heart.dart';
 import '../widgets/waveform_view.dart';
 
@@ -35,6 +38,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
   double _progress = 0;
   List<double> _trace = [];
   double? _liveHeartRate;
+  double? _livePulseStrength;
   BpReading? _reading;
   String _rejectMessage = '';
   String? _rejectDiagnostics;
@@ -70,6 +74,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
       _progress = 0;
       _trace = [];
       _liveHeartRate = null;
+      _livePulseStrength = null;
     });
     final outcome = await _service.capture(
       simulate: simulate,
@@ -84,6 +89,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
       onLiveHeartRate: (bpm) {
         if (!mounted) return;
         setState(() => _liveHeartRate = bpm);
+      },
+      onLivePulseStrength: (strength) {
+        if (!mounted) return;
+        setState(() => _livePulseStrength = strength);
       },
     );
     if (!mounted) return;
@@ -301,8 +310,32 @@ class _CaptureScreenState extends State<CaptureScreen> {
           luminanceStatusLabel(state),
           style: HaiderText.small,
         ),
+        // Live pulse strength (2026-12-04): the same 0–1
+        // autocorrelation the extractor gates on at 0.25, shown
+        // every second once 4 s of data exists. A lit window can
+        // still carry no pulse at all (finger pressed too hard, or
+        // flash not on the finger) — this line shows that while
+        // measuring, so pressure can be eased before the 20 s are
+        // wasted instead of after.
+        if (_livePulseStrength != null) ...[
+          const SizedBox(height: HaiderSpacing.s4),
+          Text(
+            _pulseStrengthLabel(_livePulseStrength!),
+            style: HaiderText.small,
+          ),
+        ],
       ],
     );
+  }
+
+  /// Plain-language live pulse strength.
+  String _pulseStrengthLabel(double strength) {
+    final pct = (strength * 100).round();
+    if (strength >= 0.25) return 'Pulse signal $pct% — pulse found, hold still';
+    if (strength >= 0.10) {
+      return 'Pulse signal $pct% — pulse is weak, press more gently';
+    }
+    return 'Pulse signal $pct% — no pulse visible yet, press more gently and cover the flash too';
   }
 
   Widget _doneBody(BuildContext context) {
@@ -397,6 +430,31 @@ class _CaptureScreenState extends State<CaptureScreen> {
     );
   }
 
+  /// Shares the raw capture trace as a CSV so Luna can see the
+  /// actual waveform (drift? noise? a real pulse buried in it?)
+  /// instead of guessing from one SQI number.
+  Future<void> _shareTrace() async {
+    final window = _service.lastWindow;
+    final sqi = _service.lastSqi;
+    if (window == null || sqi == null) {
+      HaiderToast.show(context, 'No trace to share yet',
+          kind: HaiderStatusKind.warning);
+      return;
+    }
+    final path = await saveTraceCsv(window, sqi);
+    if (!mounted) return;
+    if (path == null) {
+      HaiderToast.show(context, 'Could not save the trace',
+          kind: HaiderStatusKind.danger);
+      return;
+    }
+    await Share.shareXFiles(
+      [XFile(path)],
+      text: 'PulseCheck trace — rejected capture, '
+          'SQI ${(sqi.combined * 100).round()}%',
+    );
+  }
+
   Widget _rejectedBody(BuildContext context) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -415,6 +473,17 @@ class _CaptureScreenState extends State<CaptureScreen> {
             textAlign: TextAlign.center,
           ),
         ],
+        const SizedBox(height: HaiderSpacing.s24),
+        const Text(
+          'Send the raw trace to Luna — it shows the actual waveform, so the exact problem can be found instead of guessed.',
+          style: HaiderText.small,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: HaiderSpacing.s12),
+        HaiderButton.secondary(
+          label: 'Share trace for diagnosis',
+          onPressed: _shareTrace,
+        ),
       ],
     );
   }
