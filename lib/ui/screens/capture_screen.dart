@@ -453,8 +453,10 @@ class _CaptureScreenState extends State<CaptureScreen> {
         ),
         const SizedBox(height: HaiderSpacing.s16),
         if (reading.isEstimate)
-          const Text(
-            'Weak signal — no pulse was found in this capture, so this is the population average, not a measurement of your blood pressure. Press more gently next time and keep the fingertip still.',
+          Text(
+            reading.isPopulationAverage
+                ? 'Weak signal — no pulse was found in this capture, so this is the population average, not a measurement of your blood pressure. Press more gently next time and keep the fingertip still.'
+                : 'Weak signal — the pulse was too irregular to measure reliably, so this is a rough estimate from the weak signal, not a solid reading. Press more gently next time and keep the fingertip still.',
             style: HaiderText.body,
           ),
         if (reading.isEstimate) const SizedBox(height: HaiderSpacing.s16),

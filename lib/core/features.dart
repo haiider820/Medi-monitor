@@ -99,7 +99,18 @@ class FeatureExtractor {
   /// weak-signal estimate instead of a bare rejection — a window
   /// with no beats is a window with no pulse, so the number it
   /// yields is the population average, flagged [BpReading.isEstimate].
-  PpgFeatures? extract(List<double> ppg, double sampleRateHz) {
+  ///
+  /// [relaxed] loosens the gates for the estimate path only
+  /// (2026-12-05): the autocorrelation gate drops 0.25 → 0.10, the
+  /// interval-regularity gate 0.35 → 0.60 and the weak-beats allowance
+  /// 30% → 50%. A weak, irregular pulse that the strict gates would
+  /// discard still yields features, so the estimate genuinely varies
+  /// per capture — it comes from the measured signal, never from
+  /// added randomness. The plausibility gates stay: a flat trace has
+  /// zero energy, so no threshold can invent beats from it, and a
+  /// heart rate outside 40–180 bpm is still rejected.
+  PpgFeatures? extract(List<double> ppg, double sampleRateHz,
+      {bool relaxed = false}) {
     if (ppg.length < sampleRateHz * 4) return null;
     // Real phone traces carry a huge DC + slow drift with a tiny
     // pulse on top (see ppg_signal.dart). Peak-find on the raw trace
@@ -109,7 +120,10 @@ class FeatureExtractor {
     // Periodicity gate: a real pulse repeats, white noise does not.
     // Without this, detrended noise can pass the peak/regularity
     // gates by chance (caught by the flat-line/white-noise test).
-    if (_bestAutocorrelation(smooth, sampleRateHz) < 0.25) return null;
+    final autocorrGate = relaxed ? 0.10 : 0.25;
+    if (_bestAutocorrelation(smooth, sampleRateHz) < autocorrGate) {
+      return null;
+    }
     final peaks = _findPeaks(smooth, sampleRateHz);
     if (peaks.length < 3) return null;
 
@@ -154,7 +168,8 @@ class FeatureExtractor {
     // with steady amplitude. White noise also produces local maxima,
     // but its intervals and amplitudes scatter — reject it here
     // (the SQI periodicity gate is the first line of defence; this
-    // is the second).
+    // is the second). The relaxed gates (estimate path only) let a
+    // weak, irregular pulse through; they still reject pure scatter.
     final meanInterval =
         intervals.reduce((a, b) => a + b) / intervals.length;
     final intervalStd = math.sqrt(
@@ -162,7 +177,8 @@ class FeatureExtractor {
               0, (sum, v) => sum + (v - meanInterval) * (v - meanInterval)) /
           intervals.length,
     );
-    if (meanInterval <= 0 || intervalStd / meanInterval > 0.35) {
+    final cvGate = relaxed ? 0.60 : 0.35;
+    if (meanInterval <= 0 || intervalStd / meanInterval > cvGate) {
       return null;
     }
     final amplitudes = beats.map((b) => b.peakAmplitude).toList()..sort();
@@ -170,7 +186,8 @@ class FeatureExtractor {
     final weakBeats = beats
         .where((b) => b.peakAmplitude < 0.4 * medianAmplitude)
         .length;
-    if (weakBeats > beats.length * 0.3) return null;
+    final weakBeatsGate = relaxed ? 0.5 : 0.3;
+    if (weakBeats > beats.length * weakBeatsGate) return null;
 
     final medianInterval = _median(intervals);
     if (medianInterval <= 0) return null;

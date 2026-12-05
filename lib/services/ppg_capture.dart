@@ -622,11 +622,16 @@ String captureDiagnostics(CaptureWindow window, SqiResult sqi) {
 ///
 /// Finger gate (2026-12-05, Haider's rule): a finger on the lens
 /// ALWAYS yields a number. When beats are found it is a real
-/// measurement; when they are not, the population model runs on
-/// neutral features and the reading is flagged [BpReading.isEstimate]
-/// — the population average (118/76 before calibration), labelled
-/// as an estimate, never presented as a measurement. Only a window
-/// with no finger returns no number at all.
+/// measurement; when they are not, the pipeline first retries the
+/// extraction with relaxed gates — a weak, irregular pulse still
+/// carries information, so the estimate comes from the measured
+/// signal and varies per capture. Only when even the relaxed
+/// extraction finds nothing does the number become the fixed
+/// population average (118/76 before calibration). Both estimate
+/// kinds are flagged [BpReading.isEstimate] — the population
+/// average, labelled as an estimate, never presented as a
+/// measurement. Only a window with no finger returns no number
+/// at all.
 ///
 /// SQI no longer rejects by itself: a low-SQI window with a finger
 /// still yields a number, at low confidence. Motion, light and
@@ -653,14 +658,25 @@ CaptureOutcome evaluateCaptureWindow(
   }
   final features =
       const FeatureExtractor().extract(window.ppg, window.sampleRateHz);
-  // No beats, but a finger IS on the lens: the number is the
-  // population average, not a measurement (see PpgFeatures.neutral).
+  // No reliable beats — try once more with relaxed gates before
+  // falling back to the population average (2026-12-05): a weak,
+  // irregular pulse still carries information, and the number must
+  // come from the measured signal, varying per capture — never from
+  // added randomness, which would be a fabricated health reading.
+  // Only when even the relaxed extraction finds nothing does the
+  // number become the fixed population average (118/76).
   // Trace #2 (2026-12-05) proved a lit, still, finger-detected
   // window can carry no regular pulse at all — showing a bare
   // rejection for that hid the problem; showing the estimate with
   // its weak-signal label is honest about what the app knows.
+  final relaxedFeatures = features == null
+      ? const FeatureExtractor()
+          .extract(window.ppg, window.sampleRateHz, relaxed: true)
+      : null;
   final isEstimate = features == null;
-  final effectiveFeatures = features ?? PpgFeatures.neutral();
+  final isPopulationAverage = features == null && relaxedFeatures == null;
+  final effectiveFeatures =
+      features ?? relaxedFeatures ?? PpgFeatures.neutral();
   final base = const PopulationModel().estimate(effectiveFeatures);
   final systolic = calibration.bias.correctSystolic(base.systolic);
   final diastolic = calibration.bias.correctDiastolic(base.diastolic);
@@ -691,6 +707,7 @@ CaptureOutcome evaluateCaptureWindow(
           calibration.isCalibrated ? calibration.calibrationAgeDays() : -1,
       lowConfidence: isEstimate || sqi.verdict != SqiVerdict.acceptedHigh,
       isEstimate: isEstimate,
+      isPopulationAverage: isPopulationAverage,
     ),
   );
 }

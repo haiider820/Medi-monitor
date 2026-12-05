@@ -61,6 +61,22 @@ void main() {
     expect(extractor.extract(noise, 30), isNull);
   });
 
+  test('relaxed extraction never invents beats from a flat trace', () {
+    // A flat trace has zero energy after detrending, so the
+    // autocorrelation gate returns 0 — no threshold, however loose,
+    // can invent beats from it. The pipeline then falls back to
+    // the population average (see pipeline_test), never to a
+    // fabricated pulse.
+    expect(
+      extractor.extract(List.filled(600, 255.0), 30, relaxed: true),
+      isNull,
+    );
+    expect(
+      extractor.extract(List.filled(600, 0.5), 30, relaxed: true),
+      isNull,
+    );
+  });
+
   test('too-short window yields no features', () {
     final ppg = SyntheticPpg.generate(
       heartRateBpm: 72,

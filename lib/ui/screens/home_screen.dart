@@ -254,7 +254,7 @@ class HomeScreen extends StatelessWidget {
           if (latest.isEstimate) ...[
             const SizedBox(height: HaiderSpacing.s12),
             const HaiderBadge(
-              label: 'Weak signal estimate — no pulse found in this capture',
+              label: 'Weak signal estimate',
               kind: HaiderStatusKind.warning,
             ),
           ],

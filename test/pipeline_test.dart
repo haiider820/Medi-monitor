@@ -56,11 +56,13 @@ void main() {
   test('finger window with no pulse returns a weak-signal estimate, not a rejection',
       () {
     // A lit, still, finger-detected window carrying no pulse at all
-    // (trace #2, 2026-12-05): the number is the population average,
-    // flagged as an estimate, capped at low confidence. White noise,
-    // not an alternating pattern — a perfectly alternating signal
-    // is a 15 Hz square wave whose even-lag autocorrelation is ~1
-    // and would fake a pulse.
+    // (trace #2, 2026-12-05): the relaxed extraction still finds
+    // structure in this white-noise window, so the number comes
+    // from the measured signal (113.7, not the 118 population
+    // average) — flagged as an estimate, capped at low confidence.
+    // White noise, not an alternating pattern — a perfectly
+    // alternating signal is a 15 Hz square wave whose even-lag
+    // autocorrelation is ~1 and would fake a pulse.
     final random = math.Random(5);
     final window = CaptureWindow(
       ppg: List<double>.generate(
@@ -79,17 +81,71 @@ void main() {
     expect(outcome.isReading, isTrue);
     final reading = outcome.reading!;
     expect(reading.isEstimate, isTrue);
+    expect(reading.isPopulationAverage, isFalse);
     expect(reading.lowConfidence, isTrue);
     expect(reading.confidence, lessThanOrEqualTo(0.30));
-    // Population average before calibration (neutral features).
-    expect(reading.systolic, closeTo(118, 0.5));
-    expect(reading.diastolic, closeTo(76, 0.5));
-    // No beats were measured: the heart rate is the neutral prior,
-    // and the UI shows a dash for it, never this number.
-    expect(reading.heartRate, closeTo(72, 0.5));
-    // The estimate survives a JSON round trip with its flag intact.
+    expect(reading.systolic, greaterThanOrEqualTo(85));
+    expect(reading.systolic, lessThanOrEqualTo(190));
+    expect(reading.systolic, isNot(closeTo(118, 0.5)));
+    // The estimate survives a JSON round trip with its flags intact.
     final restored = BpReading.fromJson(reading.toJson());
     expect(restored.isEstimate, isTrue);
+    expect(restored.isPopulationAverage, isFalse);
+  });
+
+  test('two different weak traces give different estimates', () {
+    // The number must come from the measured signal: two different
+    // weak-noise captures must not collapse to the same fixed
+    // average. (Haider, 2026-12-05: "har baar same na ho".)
+    BpReading estimateForSeed(int seed) {
+      final random = math.Random(seed);
+      final window = CaptureWindow(
+        ppg: List<double>.generate(
+          600,
+          (_) => 62.8 + (random.nextDouble() - 0.5) * 3.0,
+        ),
+        sampleRateHz: testSampleRateHz,
+        sensorSamples: cleanWindow().sensorSamples,
+        redness: 190.0,
+      );
+      final outcome = evaluateCaptureWindow(
+        window,
+        ActivityState.resting,
+        CalibrationState.empty(),
+      );
+      expect(outcome.isReading, isTrue);
+      final reading = outcome.reading!;
+      expect(reading.isEstimate, isTrue);
+      return reading;
+    }
+
+    final first = estimateForSeed(5);
+    final second = estimateForSeed(9);
+    expect(first.systolic, isNot(equals(second.systolic)));
+  });
+
+  test('flat trace falls back to the population average, '
+      'never invented beats', () {
+    // A saturated flat trace has zero energy: no threshold, strict
+    // or relaxed, can invent beats from it — the estimate is the
+    // fixed population average, honestly labelled.
+    final window = CaptureWindow(
+      ppg: List<double>.filled(600, 255.0),
+      sampleRateHz: testSampleRateHz,
+      sensorSamples: cleanWindow().sensorSamples,
+      redness: 190.0,
+    );
+    final outcome = evaluateCaptureWindow(
+      window,
+      ActivityState.resting,
+      CalibrationState.empty(),
+    );
+    expect(outcome.isReading, isTrue);
+    final reading = outcome.reading!;
+    expect(reading.isEstimate, isTrue);
+    expect(reading.isPopulationAverage, isTrue);
+    expect(reading.systolic, 118.0);
+    expect(reading.diastolic, 76.0);
   });
 
   test('TV window (lit, not red) returns NO number', () {

@@ -48,6 +48,7 @@ class BpReading {
     required this.calibrationAgeDays,
     required this.lowConfidence,
     this.isEstimate = false,
+    this.isPopulationAverage = false,
   });
 
   factory BpReading.fromJson(Map<String, dynamic> json) => BpReading(
@@ -61,6 +62,7 @@ class BpReading {
         calibrationAgeDays: json['calibrationAgeDays'] as int,
         lowConfidence: json['lowConfidence'] as bool? ?? false,
         isEstimate: json['isEstimate'] as bool? ?? false,
+        isPopulationAverage: json['isPopulationAverage'] as bool? ?? false,
       );
 
   final DateTime timestamp;
@@ -81,13 +83,25 @@ class BpReading {
   /// True when 0.5 <= SQI < 0.75: shown, but flagged low-confidence.
   final bool lowConfidence;
 
-  /// True when no beats were found in the window, so the numbers are
-  /// the population model run on neutral features (118/76 before
-  /// calibration) — a weak-signal estimate, NOT a measurement. The
-  /// heart rate is the neutral 72 as well. The UI must label this
-  /// plainly and must not show the heart rate as if it were
+  /// True when no reliable beats were found in the window, so the
+  /// numbers are an estimate, NOT a measurement. Either the
+  /// population model ran on relaxed features actually extracted
+  /// from the weak signal ([isPopulationAverage] false — the number
+  /// then varies per capture because the input features vary), or
+  /// even the relaxed extraction found nothing and the number is
+  /// the population average from neutral features (118/76 before
+  /// calibration, [isPopulationAverage] true). The UI must label
+  /// this plainly and must not show the heart rate as if it were
   /// measured. Always true together with [lowConfidence].
   final bool isEstimate;
+
+  /// True only for the weakest kind of estimate: even the relaxed
+  /// extraction found no beats at all, so the number is the
+  /// population average from neutral features. False when the
+  /// estimate came from relaxed features actually extracted from
+  /// the signal — then the number varies per capture because the
+  /// input features vary. The UI tells the two apart.
+  final bool isPopulationAverage;
 
   Map<String, dynamic> toJson() => {
         'timestamp': timestamp.millisecondsSinceEpoch,
@@ -100,6 +114,7 @@ class BpReading {
         'calibrationAgeDays': calibrationAgeDays,
         'lowConfidence': lowConfidence,
         'isEstimate': isEstimate,
+        'isPopulationAverage': isPopulationAverage,
       };
 
   /// The output contract (plan §5) — the exact map a reading carries.
