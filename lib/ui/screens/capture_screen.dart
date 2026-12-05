@@ -499,12 +499,6 @@ class _CaptureScreenState extends State<CaptureScreen> {
           ),
         ],
         const SizedBox(height: HaiderSpacing.s24),
-        const Text(
-          'Send the raw trace to Luna — it shows the actual waveform, so the exact problem can be found instead of guessed.',
-          style: HaiderText.small,
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: HaiderSpacing.s12),
         HaiderButton.secondary(
           label: 'Share trace for diagnosis',
           onPressed: _shareTrace,
