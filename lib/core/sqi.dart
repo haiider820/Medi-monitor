@@ -65,7 +65,7 @@ class CaptureWindow {
     this.redness = neutralRedness,
   });
 
-  /// Mean frame luminance per camera frame (PPG signal), unfiltered.
+  /// Mean red-channel value per camera frame (PPG signal), unfiltered.
   final List<double> ppg;
 
   /// Frames per second of [ppg].

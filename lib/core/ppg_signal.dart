@@ -115,9 +115,11 @@ List<double> _butterworthHighPassFiltfilt(
   return backward.sublist(pad, pad + input.length);
 }
 
-/// What the raw luminance level says about finger / torch placement.
+/// What the raw signal level says about finger / torch placement.
 /// Shared by the SQI contact score and by the live monitor on the
 /// capture screen, so the two never disagree about the same trace.
+/// The signal is the red-channel mean (0–255 scale, same thresholds
+/// the old luminance mean used).
 ///
 /// * [noLight] — mean < 10: the camera sees darkness. Torch off, or
 ///   finger not over the flash, or the lens is covered with no light
@@ -152,6 +154,13 @@ LuminanceState luminanceState(double mean, double range) {
 /// them apart — the phone bug of 2026-12-04 19:44 PKT: Haider
 /// pointed the camera at the TV and the mean-only badge still said
 /// "Finger detected".
+///
+/// The redness MUST be measured from the V plane, not assumed:
+/// the 2026-12-05 bug was a frame-light reader that always
+/// returned neutral 128 because it read the plane's width/height,
+/// which are null on Android — so every frame failed this test and
+/// the badge said "No finger detected" even with a real fingertip
+/// on the lens (see frameLight in ppg_capture.dart).
 ///
 /// Presence is NOT variation — a hard-pressed finger gives a
 /// straight-line trace (range < 0.5) but IS on the lens; the old

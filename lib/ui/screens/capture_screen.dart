@@ -279,8 +279,8 @@ class _CaptureScreenState extends State<CaptureScreen> {
   /// Live monitor (2026-12-04): the raw numbers behind the waveform,
   /// updated every frame. The waveform above is auto-scaled to its
   /// own min–max, so a flat trace still *looks* wavy — these numbers
-  /// are the truth: mean luminance, signal range, and whether a lit
-  /// fingertip is actually detected. Mean < 10 is darkness (torch
+  /// are the truth: mean red-channel level, signal range, and whether
+  /// a lit fingertip is actually detected. Mean < 10 is darkness (torch
   /// off / finger not over the flash); the capture aborts early on
   /// that instead of wasting 20 seconds.
   Widget _liveMonitor() {

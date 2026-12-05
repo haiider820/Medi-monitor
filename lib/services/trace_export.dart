@@ -6,7 +6,7 @@
 /// rejection screen cannot show *why* — the waveform shape, the
 /// drift, the noise are all invisible in one number. So the app
 /// keeps the last capture window and can export it as a CSV:
-/// one row per frame (index, raw luminance, filtered luminance),
+/// one row per frame (index, raw red-channel value, filtered value),
 /// plus the SQI sub-scores as a header comment. Luna analyses the
 /// CSV in the VM (FFT / autocorrelation / plot) and fixes the exact
 /// cause instead of guessing again.
@@ -24,7 +24,7 @@ import '../core/ppg_signal.dart';
 import '../core/sqi.dart';
 
 /// Pure CSV for a capture window: header comment lines with the
-/// SQI numbers, then `frame,luminance,filtered` rows.
+/// SQI numbers, then `frame,red,filtered` rows.
 String traceCsv(CaptureWindow window, SqiResult sqi) {
   final buffer = StringBuffer();
   buffer.writeln('# PulseCheck trace export');
@@ -39,7 +39,7 @@ String traceCsv(CaptureWindow window, SqiResult sqi) {
   );
   final stats = ppgStats(window.ppg, window.sampleRateHz);
   buffer.writeln(
-    '# luminance mean,${stats.mean.toStringAsFixed(1)}'
+    '# red mean,${stats.mean.toStringAsFixed(1)}'
     ' range,${stats.range.toStringAsFixed(1)}'
     ' std,${stats.std.toStringAsFixed(1)}',
   );
@@ -48,7 +48,7 @@ String traceCsv(CaptureWindow window, SqiResult sqi) {
   // number the next "finger detected but it was the TV" report
   // cannot be checked against the threshold.
   buffer.writeln('# redness mean,${window.redness.toStringAsFixed(1)}');
-  buffer.writeln('frame,luminance,filtered');
+  buffer.writeln('frame,red,filtered');
   final filtered = preprocessPpg(window.ppg, window.sampleRateHz);
   for (var i = 0; i < window.ppg.length; i++) {
     buffer.writeln(

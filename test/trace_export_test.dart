@@ -15,9 +15,9 @@ void main() {
       expect(lines[1], startsWith('# sample_rate_hz,30'));
       expect(lines[2], '# frames,600');
       expect(lines[3], startsWith('# sqi,'));
-      expect(lines[4], contains('luminance mean,'));
+      expect(lines[4], contains('red mean,'));
       expect(lines[5], startsWith('# redness mean,'));
-      expect(lines[6], 'frame,luminance,filtered');
+      expect(lines[6], 'frame,red,filtered');
       // One data row per frame, first row is frame 0.
       expect(lines.length, 600 + 7);
       expect(lines[7], startsWith('0,'));
@@ -42,7 +42,7 @@ void main() {
       );
       final sqi = const SqiCalculator().compute(dark);
       final csv = traceCsv(dark, sqi);
-      expect(csv, contains('luminance mean,1.8'));
+      expect(csv, contains('red mean,1.8'));
     });
 
     test('csv header carries the redness mean for threshold calibration',

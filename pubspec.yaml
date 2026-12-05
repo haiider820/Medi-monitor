@@ -30,6 +30,10 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  # Test-only: builds fake CameraImages (CameraImageData) in the
+  # exact shape the plugin delivers. Already a transitive dep of
+  # camera; listed here so tests may import it directly.
+  camera_platform_interface: ^2.13.0
 
 flutter:
   uses-material-design: true

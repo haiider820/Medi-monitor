@@ -1,7 +1,7 @@
 /// Camera PPG capture + the full estimation pipeline (plan §6 phase 1).
 ///
 /// Real path: rear camera, torch on, finger on the lens; every frame's
-/// mean Y-plane luminance becomes one PPG sample (~30 Hz). The capture
+/// mean red-channel value becomes one PPG sample (~30 Hz). The capture
 /// runs for [captureDuration] while [SensorSampler] logs motion, light
 /// and proximity in parallel.
 ///
@@ -261,8 +261,8 @@ class PpgCaptureService {
     await controller.startImageStream((image) {
       if (completer.isCompleted) return;
       final elapsed = DateTime.now().difference(startedAt);
-      final light = _frameLight(image);
-      final luminance = light.luminance;
+      final light = frameLight(image);
+      final red = light.red;
       // Live redness for the finger badge, from the first second:
       // the badge must say "No finger detected" for a TV screen
       // (lit, not red) before the window even starts.
@@ -273,14 +273,14 @@ class PpgCaptureService {
       // fix finger/flash placement before the window even starts,
       // instead of waiting 20 s for a rejection.
       if (elapsed < _warmUp) {
-        trace.add(luminance);
+        trace.add(red);
         if (trace.length > 300) trace.removeAt(0);
         onProgress?.call(0.0, List.of(trace));
         return;
       }
-      ppg.add(luminance);
+      ppg.add(red);
       redness.add(light.redness);
-      trace.add(luminance);
+      trace.add(red);
       if (trace.length > 300) trace.removeAt(0);
       final measured = elapsed - _warmUp;
       onProgress?.call(
@@ -414,53 +414,6 @@ class PpgCaptureService {
     );
   }
 
-  /// Light of a YUV420 frame: mean luminance (Y plane) and mean
-  /// redness (V/Cr plane). A 1-in-16 subsample keeps the per-frame
-  /// cost trivial at 30 fps.
-  ///
-  /// Redness is the finger detector: a fingertip backlit by the
-  /// flash transmits red light (V ~180–220), while a neutral scene
-  /// (TV screen, bright wall, daylight) sits at V ~128. Light
-  /// alone cannot tell them apart (phone bug, 2026-12-04 19:44
-  /// PKT: the camera pointed at the TV still said "Finger
-  /// detected"). The V plane is quarter-resolution with its own
-  /// row stride and pixel stride, so both are honoured; a frame
-  /// without a V plane reports neutral redness (128).
-  ({double luminance, double redness}) _frameLight(CameraImage image) {
-    final plane = image.planes[0];
-    final bytes = plane.bytes;
-    var sum = 0;
-    var count = 0;
-    for (var i = 0; i < bytes.length; i += 16) {
-      sum += bytes[i];
-      count++;
-    }
-    final luminance = count == 0 ? 0.0 : sum / count;
-    var redness = neutralRedness;
-    if (image.planes.length > 2) {
-      final vPlane = image.planes[2];
-      final vBytes = vPlane.bytes;
-      final vRowStride = vPlane.bytesPerRow;
-      final vPixelStride = vPlane.bytesPerPixel ?? 1;
-      final vWidth = vPlane.width ?? 0;
-      final vHeight = vPlane.height ?? 0;
-      var vSum = 0;
-      var vCount = 0;
-      for (var y = 0; y < vHeight; y += 16) {
-        final rowStart = y * vRowStride;
-        for (var x = 0; x < vWidth; x += 16) {
-          final idx = rowStart + x * vPixelStride;
-          if (idx < vBytes.length) {
-            vSum += vBytes[idx];
-            vCount++;
-          }
-        }
-      }
-      if (vCount > 0) redness = vSum / vCount;
-    }
-    return (luminance: luminance, redness: redness);
-  }
-
   /// SQI → features → model → reading (or rejection). Pure logic —
   /// unit-tested without any camera.
   CaptureOutcome _evaluate(CaptureWindow window, ActivityState state) =>
@@ -470,6 +423,147 @@ class PpgCaptureService {
     await closeCamera();
     await _sampler.dispose();
   }
+}
+
+/// Light of a YUV420 frame: mean luminance (Y plane), mean redness
+/// (V/Cr plane) and mean red-channel value R = Y + 1.402 * (V - 128).
+///
+/// The PPG signal is the RED channel (2026-12-05): in
+/// finger-transmission mode the flash's red light is what survives
+/// the fingertip, so R carries a much larger pulse than Y
+/// (green-weighted luminance) does. R is computed per sampled pixel
+/// from the Y and V samples at the same position, then averaged.
+///
+/// BUG FIX, 2026-12-05: the previous version read the V plane's
+/// width/height from the plane itself — but on Android those are
+/// ALWAYS null (the camera plugin documents Plane.width/height as
+/// "will be null on Android"; the CameraX plugin never sets them),
+/// so both fell back to 0, the V loop never ran, and redness was
+/// ALWAYS exactly 128.0. fingerPresent() then returned false for
+/// every frame: the live badge said "No finger detected" even with
+/// a real fingertip on the lens (Haider, 2026-12-05 10:24 PKT) and
+/// SQI contact scored 0.1 on every lit window. Chroma geometry now
+/// comes from the image (width/height are required on CameraImage):
+/// the V plane is quarter-resolution (w/2 x h/2) with its own
+/// row/pixel stride.
+///
+/// Interleaved chroma: when pixelStride is 2 the U and V samples
+/// share one buffer. Android positions each plane's buffer at its
+/// own first sample, so the V buffer starts at V and even-offset
+/// sampling reads V (the plugin's own NV21 conversion relies on
+/// the same). The parity guard covers a device that does not: if
+/// the U plane's even-offset mean equals the V plane's even-offset
+/// mean, the two buffers are un-offset duplicates and V sits at
+/// odd offsets instead.
+({double luminance, double redness, double red}) frameLight(
+  CameraImage image,
+) {
+  final yPlane = image.planes[0];
+  final yBytes = yPlane.bytes;
+  final yRowStride = yPlane.bytesPerRow;
+  final width = image.width;
+  final height = image.height;
+  // Grid step in full-resolution pixels: the same sample density
+  // the old linear 1-in-16 scan had, but aligned to rows so the Y
+  // and V samples come from the same pixel (the red channel needs
+  // both at once).
+  const step = 16;
+
+  // --- V plane geometry + parity guard --------------------------
+  Uint8List? vBytes;
+  var vRowStride = 0;
+  var vPixelStride = 1;
+  var vParity = 0;
+  if (image.planes.length > 2) {
+    final vPlane = image.planes[2];
+    vBytes = vPlane.bytes;
+    vRowStride = vPlane.bytesPerRow;
+    vPixelStride = vPlane.bytesPerPixel ?? 1;
+    if (vPixelStride == 2 && image.planes.length > 1) {
+      final uPlane = image.planes[1];
+      final uMean = _chromaMean(
+        uPlane.bytes,
+        uPlane.bytesPerRow,
+        uPlane.bytesPerPixel ?? 1,
+        0,
+        width,
+        height,
+      );
+      final vEvenMean =
+          _chromaMean(vBytes, vRowStride, vPixelStride, 0, width, height);
+      // Identical even-offset means = the two buffers are the same
+      // un-offset interleaved buffer, so V is at odd offsets.
+      if ((vEvenMean - uMean).abs() < 5) vParity = 1;
+    }
+  }
+
+  // --- grid sample: Y, V and R at the same pixel ----------------
+  var ySum = 0;
+  var vSum = 0;
+  var rSum = 0.0;
+  var count = 0;
+  for (var y = 0; y < height; y += step) {
+    final yRowStart = y * yRowStride;
+    final vRowStart = (y ~/ 2) * vRowStride;
+    for (var x = 0; x < width; x += step) {
+      final yIdx = yRowStart + x;
+      if (yIdx < 0 || yIdx >= yBytes.length) continue;
+      final yVal = yBytes[yIdx];
+      ySum += yVal;
+      if (vBytes != null) {
+        final vIdx = vRowStart + (x ~/ 2) * vPixelStride + vParity;
+        final vVal =
+            (vIdx >= 0 && vIdx < vBytes.length) ? vBytes[vIdx] : 128;
+        vSum += vVal;
+        var r = yVal + 1.402 * (vVal - 128);
+        if (r < 0) r = 0;
+        if (r > 255) r = 255;
+        rSum += r;
+      } else {
+        // No chroma plane: red falls back to luminance and redness
+        // stays neutral — no colour proof, so no finger claim.
+        rSum += yVal.toDouble();
+      }
+      count++;
+    }
+  }
+  if (count == 0) {
+    return (luminance: 0.0, redness: neutralRedness, red: 0.0);
+  }
+  return (
+    luminance: ySum / count,
+    redness: vBytes == null ? neutralRedness : vSum / count,
+    red: rSum / count,
+  );
+}
+
+/// Mean of one chroma plane sampled on the chroma grid (step 8 in
+/// chroma pixels ≈ step 16 full-resolution), at the given parity
+/// offset inside the pixel stride. Used by the parity guard in
+/// [frameLight].
+double _chromaMean(
+  Uint8List bytes,
+  int rowStride,
+  int pixelStride,
+  int parity,
+  int width,
+  int height,
+) {
+  final cw = width ~/ 2;
+  final ch = height ~/ 2;
+  var sum = 0;
+  var count = 0;
+  for (var y = 0; y < ch; y += 8) {
+    final rowStart = y * rowStride;
+    for (var x = 0; x < cw; x += 8) {
+      final idx = rowStart + x * pixelStride + parity;
+      if (idx >= 0 && idx < bytes.length) {
+        sum += bytes[idx];
+        count++;
+      }
+    }
+  }
+  return count == 0 ? neutralRedness : sum / count;
 }
 
 /// True when a window is darkness, not a fingertip on a lit lens:
