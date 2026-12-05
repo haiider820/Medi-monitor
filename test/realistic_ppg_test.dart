@@ -109,7 +109,7 @@ void main() {
     expect(outcome.reading!.heartRate, closeTo(72, 4));
   });
 
-  test('saturated flat trace (luminance clipped at 255) yields no reading',
+  test('saturated flat trace (luminance clipped at 255) yields a weak-signal estimate',
       () {
     final window = CaptureWindow(
       ppg: List.filled(600, 255.0),
@@ -122,11 +122,13 @@ void main() {
       ActivityState.resting,
       CalibrationState.empty(),
     );
-    expect(outcome.isReading, isFalse);
-    // …but the rejection now carries diagnostics, so the next phone
-    // screenshot shows the flat trace instead of just "try again".
-    expect(outcome.rejected!.diagnostics, isNotNull);
-    expect(outcome.rejected!.diagnostics, contains('range 0.0'));
+    // Finger on the lens, no pulse: a weak-signal estimate, not a
+    // rejection (2026-12-05). The flat trace is still diagnosable
+    // from the numbers, via captureDiagnostics directly.
+    expect(outcome.isReading, isTrue);
+    expect(outcome.reading!.isEstimate, isTrue);
+    final sqi = const SqiCalculator().compute(window);
+    expect(captureDiagnostics(window, sqi), contains('range 0.0'));
   });
 
   test('bright real-scale window scores contact high despite far proximity',
@@ -190,7 +192,7 @@ void main() {
     expect(luminanceState(150.0, 2.0), LuminanceState.ok);
   });
 
-  test('rejected realistic-noise window carries diagnostics', () {
+  test('weak-signal estimate still carries diagnostics', () {
     final random = math.Random(5);
     final window = CaptureWindow(
       ppg: List<double>.generate(600, (_) => 150 + random.nextDouble()),
@@ -203,12 +205,14 @@ void main() {
       ActivityState.resting,
       CalibrationState.empty(),
     );
-    expect(outcome.isReading, isFalse);
-    expect(outcome.rejected!.diagnostics, contains('frames 600'));
-    expect(outcome.rejected!.diagnostics, contains('SQI'));
+    expect(outcome.isReading, isTrue);
+    expect(outcome.reading!.isEstimate, isTrue);
+    final sqi = const SqiCalculator().compute(window);
+    expect(captureDiagnostics(window, sqi), contains('frames 600'));
+    expect(captureDiagnostics(window, sqi), contains('SQI'));
   });
 
-  test('Haider 2026-12-04 18:50 screenshot: noise-only at DC 62.8 scores ~7% periodicity and yields no reading',
+  test('Haider 2026-12-04 18:50 screenshot: noise-only at DC 62.8 scores ~7% periodicity and yields a weak-signal estimate',
       () {
     // Exact screenshot stats: frames 602, mean 62.8, range 8.9,
     // std 1.5, SQI periodicity 7%. Pure white noise reproduces
@@ -233,7 +237,15 @@ void main() {
       ActivityState.resting,
       CalibrationState.empty(),
     );
-    expect(outcome.isReading, isFalse);
+    // Finger on the lens, no pulse: a weak-signal estimate, not a
+    // rejection (2026-12-05). The number is the population average,
+    // capped at low confidence.
+    expect(outcome.isReading, isTrue);
+    expect(outcome.reading!.isEstimate, isTrue);
+    expect(outcome.reading!.lowConfidence, isTrue);
+    expect(outcome.reading!.confidence, lessThanOrEqualTo(0.30));
+    expect(outcome.reading!.systolic, closeTo(118, 0.5));
+    expect(outcome.reading!.diastolic, closeTo(76, 0.5));
   });
 
   test('exposure-step trace buries a real pulse (periodicity < 0.25, no reading)',
@@ -294,7 +306,7 @@ void main() {
     );
   });
 
-  test('lit no-pulse window is rejected with the gentle-pressure instruction',
+  test('lit no-pulse window yields a weak-signal estimate, not a rejection',
       () {
     final noise = gaussianNoise(1.5, 5);
     final window = CaptureWindow(
@@ -308,9 +320,10 @@ void main() {
       ActivityState.resting,
       CalibrationState.empty(),
     );
-    expect(outcome.isReading, isFalse);
-    expect(outcome.rejected!.retryInstruction, contains('gently'));
-    expect(outcome.rejected!.retryInstruction, contains('flash'));
+    // Finger on the lens, no pulse: the number is the population
+    // average, flagged as a weak-signal estimate (2026-12-05).
+    expect(outcome.isReading, isTrue);
+    expect(outcome.reading!.isEstimate, isTrue);
   });
 
   test('fingerPresent: lit AND red means present; TV is lit but not red',
@@ -328,6 +341,46 @@ void main() {
     expect(fingerPresent(99.6, 128.0), isFalse);
     expect(fingerPresent(150.0, 135.0), isFalse);
     expect(fingerPresent(150.0, 150.0), isTrue);
+    // 2026-12-05 calibration (trace #2): Haider's fingertip scores
+    // ~160, so the threshold moved 150 -> 145.
+    expect(fingerPresent(134.8, 159.5), isTrue); // trace #2 numbers
+    expect(fingerPresent(150.0, 145.0), isTrue);
+    expect(fingerPresent(150.0, 140.0), isFalse); // warm light
+  });
+
+  test('liveLightStats reads the recent frames, not the whole trace', () {
+    // 240 neutral frames (finger not yet placed) + 60 red finger
+    // frames: the whole-trace mean is still neutral, but the badge
+    // must already say finger — it answers "is the finger on NOW".
+    final trace = <double>[
+      ...List<double>.filled(240, 100.0),
+      ...List<double>.filled(60, 160.0),
+    ];
+    final rednessTrace = <double>[
+      ...List<double>.filled(240, 128.0),
+      ...List<double>.filled(60, 190.0),
+    ];
+    final stats = liveLightStats(trace, rednessTrace);
+    expect(stats.mean, closeTo(160.0, 0.01));
+    expect(stats.redness, closeTo(190.0, 0.01));
+    expect(fingerPresent(stats.mean, stats.redness), isTrue);
+    // And the reverse: finger lifted 60 frames ago -> the badge
+    // flips back within ~3 s.
+    final lifted = liveLightStats(
+      <double>[
+        ...List<double>.filled(240, 160.0),
+        ...List<double>.filled(60, 100.0),
+      ],
+      <double>[
+        ...List<double>.filled(240, 190.0),
+        ...List<double>.filled(60, 128.0),
+      ],
+    );
+    expect(fingerPresent(lifted.mean, lifted.redness), isFalse);
+    // Empty trace: no light, neutral colour.
+    final empty = liveLightStats([], []);
+    expect(empty.mean, 0.0);
+    expect(empty.redness, neutralRedness);
   });
 
   test('Haider 2026-12-04 19:44 TV window: lit but not red scores contact low',
@@ -347,14 +400,14 @@ void main() {
     expect(fingerPresent(99.6, window.redness), isFalse);
   });
 
-  test('Haider 2026-12-04 19:19 straight line: lit flat trace is a present finger, still no reading',
+  test('Haider 2026-12-04 19:19 straight line: lit flat trace is a present finger, yields a weak-signal estimate',
       () {
     // His words: "Pulse nhi aati jab press kr k rakhu to / Straight
     // line". A hard-pressed finger is ON the lens but gives a flat
     // trace — the old code scored contact 0.3 and the badge said
     // "No finger detected". Contact must say present (0.6); the
-    // missing pulse is periodicity's job, and the rejection must
-    // say to ease pressure, not to place the finger.
+    // missing pulse is periodicity's job, and the outcome is now a
+    // weak-signal estimate (2026-12-05), not a rejection.
     //
     // NOTE: the trace is white noise around the DC, NOT an
     // alternating +/- pattern — a perfectly alternating signal is
@@ -376,12 +429,11 @@ void main() {
       ActivityState.resting,
       CalibrationState.empty(),
     );
-    expect(outcome.isReading, isFalse);
-    expect(outcome.rejected!.retryInstruction, contains('gently'));
-    expect(outcome.rejected!.retryInstruction, contains('flash'));
+    expect(outcome.isReading, isTrue);
+    expect(outcome.reading!.isEstimate, isTrue);
   });
 
-  test('saturated flat trace scores contact as present, still no reading',
+  test('saturated flat trace scores contact as present, yields a weak-signal estimate',
       () {
     final noise = gaussianNoise(0.05, 7);
     final window = CaptureWindow(
@@ -397,6 +449,7 @@ void main() {
       ActivityState.resting,
       CalibrationState.empty(),
     );
-    expect(outcome.isReading, isFalse);
+    expect(outcome.isReading, isTrue);
+    expect(outcome.reading!.isEstimate, isTrue);
   });
 }

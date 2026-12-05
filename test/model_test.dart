@@ -97,6 +97,17 @@ void main() {
     expect(restored.pairCount, 2);
   });
 
+  test('neutral features give exactly the population average 118/76', () {
+    // The fallback used when a finger is detected but no beats are
+    // found: every model term is zero at the neutral values, so the
+    // estimate is the population average — not a measurement.
+    final estimate = const PopulationModel().estimate(PpgFeatures.neutral());
+    expect(estimate.systolic, 118.0);
+    expect(estimate.diastolic, 76.0);
+    expect(PpgFeatures.neutral().beatCount, 0);
+    expect(PpgFeatures.neutral().heartRateBpm, 72.0);
+  });
+
   test('confidence is capped when never calibrated', () {
     final confidence = readingConfidence(
       sqi: 0.95,

@@ -90,7 +90,9 @@ class HistoryScreen extends StatelessWidget {
               ),
             const SizedBox(height: HaiderSpacing.s8),
             Text(
-              'Heart rate ${reading.heartRate.round()} bpm · SQI ${(reading.sqi * 100).round()}%',
+              reading.isEstimate
+                  ? 'Heart rate — · SQI ${(reading.sqi * 100).round()}% (weak signal estimate)'
+                  : 'Heart rate ${reading.heartRate.round()} bpm · SQI ${(reading.sqi * 100).round()}%',
               style: HaiderText.small,
             ),
           ],

@@ -168,11 +168,17 @@ LuminanceState luminanceState(double mean, double range) {
 /// 19:19 PKT). A flat trace means "no pulse variation", never
 /// "no finger" — periodicity, not presence, must reject it.
 ///
-/// The 150 threshold sits between neutral scenes (~128, warm
-/// indoor light up to ~140) and a real fingertip (~180+); it is
-/// carried in the trace-export header so it can be re-calibrated
-/// from real phone data if a finger ever scores below it.
-const fingerRednessThreshold = 150.0;
+/// The 145 threshold sits between neutral scenes (~128, warm
+/// indoor light up to ~140) and a real fingertip; it is carried in
+/// the trace-export header so it can be re-calibrated from real
+/// phone data if a finger ever scores below it.
+///
+/// Calibration, 2026-12-05 (trace #2): Haider's fingertip under his
+/// flash scores ~160, not the ~180+ the first estimate assumed — so
+/// the old 150 threshold left only ~10 points of margin and the
+/// detector flipped on ordinary placement variation. 145 gives his
+/// finger ~15 points of margin while staying 17 above neutral.
+const fingerRednessThreshold = 145.0;
 
 /// Mean V (Cr) of a neutral frame: no red dominance.
 const neutralRedness = 128.0;
@@ -192,6 +198,37 @@ String luminanceStatusLabel(LuminanceState state) => switch (state) {
         'Signal is flat — rest your fingertip lightly on the lens, don\'t press hard',
       LuminanceState.ok => 'Finger detected — hold still',
     };
+
+/// Light numbers for the live monitor, from the RECENT frames only.
+///
+/// The old badge averaged the whole rolling trace (up to 300 frames,
+/// including the 2 s warm-up and any frames from before the finger
+/// was placed), so it could say "No finger detected" for seconds
+/// after the fingertip was already on the lens. The badge must answer
+/// "is the finger on NOW", so it reads only the last [recentFrames]
+/// frames (~3 s at 20 fps) — fast enough to flip within a second of
+/// placement, long enough to ride out one bad frame.
+({double mean, double range, double redness}) liveLightStats(
+  List<double> trace,
+  List<double> rednessTrace, {
+  int recentFrames = 60,
+}) {
+  final recent = trace.length > recentFrames
+      ? trace.sublist(trace.length - recentFrames)
+      : trace;
+  final recentRedness = rednessTrace.length > recentFrames
+      ? rednessTrace.sublist(rednessTrace.length - recentFrames)
+      : rednessTrace;
+  if (recent.isEmpty) {
+    return (mean: 0.0, range: 0.0, redness: neutralRedness);
+  }
+  final mean = recent.reduce((a, b) => a + b) / recent.length;
+  final range = recent.reduce(math.max) - recent.reduce(math.min);
+  final redness = recentRedness.isEmpty
+      ? neutralRedness
+      : recentRedness.reduce((a, b) => a + b) / recentRedness.length;
+  return (mean: mean, range: range, redness: redness);
+}
 
 /// Basic stats of a raw capture window, for the on-screen diagnostics
 /// shown when a capture is rejected. If the phone ever fails again,

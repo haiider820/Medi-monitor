@@ -69,14 +69,36 @@ class PpgFeatures {
   final double meanPeakAmplitude;
 
   int get beatCount => beats.length;
+
+  /// The population prior, used when no beats could be found but a
+  /// finger IS on the lens (2026-12-05: the app must show a number
+  /// every time a finger is detected, never a bare rejection). Every
+  /// term of the population model is zero at these values, so the
+  /// model returns exactly 118/76 — the population average, NOT a
+  /// measurement. Callers must flag the resulting reading as an
+  /// estimate ([BpReading.isEstimate]); it must never be presented
+  /// as a measured heart rate or blood pressure.
+  factory PpgFeatures.neutral() => const PpgFeatures(
+        beats: [],
+        heartRateBpm: 72,
+        hrvSdnnMs: 0,
+        meanRiseTimeSeconds: 0.16,
+        meanNotchDepth: 0.22,
+        meanPulseWidthSeconds: 0.28,
+        meanPeakAmplitude: 0,
+      );
 }
 
 class FeatureExtractor {
   const FeatureExtractor();
 
   /// Extracts features from a raw PPG trace. Returns null when no
-  /// reliable beats can be found (the caller then rejects the window
-  /// — a window with no beats is a window with no pulse).
+  /// reliable beats can be found. The caller does NOT reject the
+  /// window for this alone (2026-12-05): when a finger is detected
+  /// the pipeline falls back to [PpgFeatures.neutral] and returns a
+  /// weak-signal estimate instead of a bare rejection — a window
+  /// with no beats is a window with no pulse, so the number it
+  /// yields is the population average, flagged [BpReading.isEstimate].
   PpgFeatures? extract(List<double> ppg, double sampleRateHz) {
     if (ppg.length < sampleRateHz * 4) return null;
     // Real phone traces carry a huge DC + slow drift with a tiny

@@ -13,6 +13,12 @@
 /// ```
 /// When SQI is below the reject threshold no systolic/diastolic value is
 /// returned at all — only a retry instruction (see [RejectedReading]).
+///
+/// That rule changed 2026-12-05: the finger gate is now the only hard
+/// gate. When a finger IS detected the pipeline always returns a
+/// number — a weak window yields a weak-signal estimate
+/// ([BpReading.isEstimate]) instead of a rejection. Only a window
+/// with no finger on the lens returns no number at all.
 library;
 
 /// Activity state at capture time. Post-activity BP is naturally
@@ -41,6 +47,7 @@ class BpReading {
     required this.state,
     required this.calibrationAgeDays,
     required this.lowConfidence,
+    this.isEstimate = false,
   });
 
   factory BpReading.fromJson(Map<String, dynamic> json) => BpReading(
@@ -53,6 +60,7 @@ class BpReading {
         state: ActivityStateLabel.fromLabel(json['state'] as String),
         calibrationAgeDays: json['calibrationAgeDays'] as int,
         lowConfidence: json['lowConfidence'] as bool? ?? false,
+        isEstimate: json['isEstimate'] as bool? ?? false,
       );
 
   final DateTime timestamp;
@@ -73,6 +81,14 @@ class BpReading {
   /// True when 0.5 <= SQI < 0.75: shown, but flagged low-confidence.
   final bool lowConfidence;
 
+  /// True when no beats were found in the window, so the numbers are
+  /// the population model run on neutral features (118/76 before
+  /// calibration) — a weak-signal estimate, NOT a measurement. The
+  /// heart rate is the neutral 72 as well. The UI must label this
+  /// plainly and must not show the heart rate as if it were
+  /// measured. Always true together with [lowConfidence].
+  final bool isEstimate;
+
   Map<String, dynamic> toJson() => {
         'timestamp': timestamp.millisecondsSinceEpoch,
         'systolic': systolic,
@@ -83,6 +99,7 @@ class BpReading {
         'state': state.label,
         'calibrationAgeDays': calibrationAgeDays,
         'lowConfidence': lowConfidence,
+        'isEstimate': isEstimate,
       };
 
   /// The output contract (plan §5) — the exact map a reading carries.

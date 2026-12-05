@@ -230,12 +230,19 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: HaiderStat(
-                  label: 'Heart rate',
-                  value: '${latest.heartRate.round()} bpm',
-                  numeric: latest.heartRate,
-                  format: (v) => '${v.round()} bpm',
-                ),
+                // No beats were found for an estimate — the stored
+                // 72 is the neutral prior, never show it as measured.
+                child: latest.isEstimate
+                    ? const HaiderStat(
+                        label: 'Heart rate',
+                        value: '—',
+                      )
+                    : HaiderStat(
+                        label: 'Heart rate',
+                        value: '${latest.heartRate.round()} bpm',
+                        numeric: latest.heartRate,
+                        format: (v) => '${v.round()} bpm',
+                      ),
               ),
             ],
           ),
@@ -244,6 +251,13 @@ class HomeScreen extends StatelessWidget {
             'Estimate only — not a diagnostic device. Confirm with a cuff before acting on it.',
             style: HaiderText.small,
           ),
+          if (latest.isEstimate) ...[
+            const SizedBox(height: HaiderSpacing.s12),
+            const HaiderBadge(
+              label: 'Weak signal estimate — no pulse found in this capture',
+              kind: HaiderStatusKind.warning,
+            ),
+          ],
           if (suddenChange) ...[
             const SizedBox(height: HaiderSpacing.s12),
             const HaiderBadge(

@@ -7,10 +7,18 @@
 /// Combined SQI = 0.35 × motion + 0.20 × contact + 0.15 × light
 ///               + 0.30 × periodicity
 ///
-/// Gating rule (plan §3):
+/// Gating rule (plan §3), as changed 2026-12-05: SQI sets the
+/// confidence of the number, it no longer decides whether a number
+/// is shown at all. The finger gate decides that (see
+/// [windowHasFinger] in ppg_capture.dart): a finger on the lens
+/// always yields a number — a weak window yields a weak-signal
+/// estimate at low confidence, never a bare rejection. Only a
+/// window with no finger returns no number.
 /// * SQI >= 0.75 → accepted, high confidence.
 /// * 0.5 <= SQI < 0.75 → accepted, shown with a "low confidence" flag.
-/// * SQI < 0.5 → rejected; UI shows a retry instruction, no number.
+/// * SQI < 0.5 → still shown (finger detected), flagged
+///   low-confidence; the reading is an estimate when no beats were
+///   found either.
 library;
 
 import 'dart:math' as math;

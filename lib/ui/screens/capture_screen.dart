@@ -3,13 +3,14 @@
 ///
 /// One job: finger on the rear camera + flash for 20 seconds, hold
 /// still. The live waveform, progress and heart rate are shown while
-/// measuring. A low-SQI window produces a retry prompt, never a number.
+/// measuring. A finger on the lens always yields a number: a weak
+/// window yields a weak-signal estimate, labelled as such — only a
+/// window with no finger on the lens shows a retry prompt instead
+/// of a number (2026-12-05).
 library;
 
 import 'package:flutter/material.dart';
 import 'package:haider_ui/haider_ui.dart';
-
-import 'dart:math' as math;
 
 import 'package:share_plus/share_plus.dart';
 
@@ -269,7 +270,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
           ),
         const Spacer(),
         const Text(
-          'Keep your finger still on the lens. Moving or changing light will reject this reading.',
+          'Keep your finger still on the lens for the best reading — a weak signal still shows an estimate.',
           style: HaiderText.body,
         ),
       ],
@@ -290,10 +291,16 @@ class _CaptureScreenState extends State<CaptureScreen> {
         style: HaiderText.small,
       );
     }
-    final mean =
-        _trace.reduce((a, b) => a + b) / _trace.length;
-    final range =
-        _trace.reduce(math.max) - _trace.reduce(math.min);
+    // The numbers come from the RECENT frames only (see
+    // liveLightStats): the old badge averaged the whole rolling
+    // trace, including the warm-up and any frames from before the
+    // finger was placed, so it could say "No finger detected" for
+    // seconds after the fingertip was already on the lens. The
+    // badge, the status line and the numbers all read the same
+    // recent window, so they can never disagree with each other.
+    final light = liveLightStats(_trace, _rednessTrace);
+    final mean = light.mean;
+    final range = light.range;
     final state = luminanceState(mean, range);
     // The badge is about PRESENCE, not variation: a hard-pressed
     // finger is on the lens but gives a flat trace, and the old
@@ -302,9 +309,7 @@ class _CaptureScreenState extends State<CaptureScreen> {
     // a TV screen is lit too, and the mean-only badge called it
     // a finger (phone bug, 2026-12-04 19:44 PKT). A real fingertip
     // backlit by the flash is red; a bright screen is not.
-    final redness = _rednessTrace.isEmpty
-        ? neutralRedness
-        : _rednessTrace.reduce((a, b) => a + b) / _rednessTrace.length;
+    final redness = light.redness;
     final isOk = fingerPresent(mean, redness);
     // The status line must agree with the badge: when the frame
     // is lit but not red, the finger is not on the lens at all —
@@ -389,10 +394,12 @@ class _CaptureScreenState extends State<CaptureScreen> {
                   ),
                   const SizedBox(width: HaiderSpacing.s8),
                   HaiderBadge(
-                    label: reading.lowConfidence
-                        ? 'Low confidence'
-                        : 'High confidence',
-                    kind: reading.lowConfidence
+                    label: reading.isEstimate
+                        ? 'Weak signal estimate'
+                        : reading.lowConfidence
+                            ? 'Low confidence'
+                            : 'High confidence',
+                    kind: reading.isEstimate || reading.lowConfidence
                         ? HaiderStatusKind.warning
                         : HaiderStatusKind.success,
                   ),
@@ -418,12 +425,20 @@ class _CaptureScreenState extends State<CaptureScreen> {
                     ),
                   ),
                   Expanded(
-                    child: HaiderStat(
-                      label: 'Heart rate',
-                      value: '${reading.heartRate.round()} bpm',
-                      numeric: reading.heartRate,
-                      format: (v) => '${v.round()} bpm',
-                    ),
+                    // No beats were found, so no heart rate was
+                    // measured — the stored 72 is the neutral prior,
+                    // never show it as a measured rate.
+                    child: reading.isEstimate
+                        ? const HaiderStat(
+                            label: 'Heart rate',
+                            value: '—',
+                          )
+                        : HaiderStat(
+                            label: 'Heart rate',
+                            value: '${reading.heartRate.round()} bpm',
+                            numeric: reading.heartRate,
+                            format: (v) => '${v.round()} bpm',
+                          ),
                   ),
                 ],
               ),
@@ -437,6 +452,12 @@ class _CaptureScreenState extends State<CaptureScreen> {
           ),
         ),
         const SizedBox(height: HaiderSpacing.s16),
+        if (reading.isEstimate)
+          const Text(
+            'Weak signal — no pulse was found in this capture, so this is the population average, not a measurement of your blood pressure. Press more gently next time and keep the fingertip still.',
+            style: HaiderText.body,
+          ),
+        if (reading.isEstimate) const SizedBox(height: HaiderSpacing.s16),
         const Text(
           'Estimate only — not a diagnostic device. Confirm with a cuff before acting on it.',
           style: HaiderText.body,

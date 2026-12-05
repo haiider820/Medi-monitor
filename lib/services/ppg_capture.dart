@@ -13,6 +13,12 @@
 ///
 /// A low-SQI window never reaches the model: it returns a
 /// [CaptureOutcome.rejected] and the UI shows a retry prompt.
+///
+/// That rule changed 2026-12-05: the finger gate is now the only
+/// hard gate. When a finger IS detected the pipeline always returns
+/// a number — a window with no beats yields a weak-signal estimate
+/// (see [evaluateCaptureWindow]), never a bare rejection. Only a
+/// window with no finger on the lens returns no number at all.
 library;
 
 import 'dart:async';
@@ -579,6 +585,24 @@ bool isNoLightWindow(CaptureWindow window) {
   return stats.mean < noLightMeanThreshold;
 }
 
+/// True when a fingertip is on the lens for this whole window — the
+/// finger gate (2026-12-05). It is the ONLY hard gate in the
+/// pipeline: a window with a finger always yields a number (a real
+/// measurement when beats are found, a weak-signal estimate when
+/// they are not); a window without one yields no number at all.
+///
+/// Scale-aware: simulated / normalised (0–1) traces carry no
+/// absolute light level, so redness alone is the finger proof there
+/// (the simulated path sets redness 190 for a finger on the lens).
+/// A dark real trace (max <= 2) has neutral redness, so it still
+/// fails this test — darkness can never claim a finger.
+bool windowHasFinger(CaptureWindow window) {
+  if (window.ppg.isEmpty) return false;
+  final stats = ppgStats(window.ppg, window.sampleRateHz);
+  if (stats.max <= 2.0) return window.redness >= fingerRednessThreshold;
+  return fingerPresent(stats.mean, window.redness);
+}
+
 /// Human-readable diagnostics for a rejected capture, so a phone
 /// screenshot of the rejection screen carries the numbers needed to
 /// tell saturation / flat trace / drift apart.
@@ -593,70 +617,80 @@ String captureDiagnostics(CaptureWindow window, SqiResult sqi) {
       '${sqi.missingSensors.isEmpty ? '' : '\nmissing: ${sqi.missingSensors.join(', ')}'}';
 }
 
+/// SQI → features → model → reading. Pure logic — unit-tested
+/// without any camera.
+///
+/// Finger gate (2026-12-05, Haider's rule): a finger on the lens
+/// ALWAYS yields a number. When beats are found it is a real
+/// measurement; when they are not, the population model runs on
+/// neutral features and the reading is flagged [BpReading.isEstimate]
+/// — the population average (118/76 before calibration), labelled
+/// as an estimate, never presented as a measurement. Only a window
+/// with no finger returns no number at all.
+///
+/// SQI no longer rejects by itself: a low-SQI window with a finger
+/// still yields a number, at low confidence. Motion, light and
+/// periodicity only lower the confidence now — the finger gate is
+/// the accuracy guard, because a number from a window with no
+/// finger on the lens is meaningless, while a number from a weak
+/// finger window is at least the population prior, honestly labelled.
 CaptureOutcome evaluateCaptureWindow(
   CaptureWindow window,
   ActivityState state,
   CalibrationState calibration,
 ) {
   final sqi = const SqiCalculator().compute(window);
-  if (!sqi.accepted) {
+  if (!windowHasFinger(window)) {
     return CaptureOutcome.rejected(
       RejectedReading(
         timestamp: DateTime.now(),
         sqi: sqi.combined,
-        retryInstruction: sqi.retryInstruction,
+        retryInstruction:
+            'Finger not detected on the camera — cover the lens and flash fully with your fingertip and try again.',
         diagnostics: captureDiagnostics(window, sqi),
       ),
     );
   }
   final features =
       const FeatureExtractor().extract(window.ppg, window.sampleRateHz);
-  if (features == null) {
-    // A lit window with no beats means the pulse itself is missing
-    // from the signal — light and finger are fine, so "press gently
-    // on the lens" is the wrong advice. The usual cause is pressing
-    // too hard (it squeezes the blood out of the fingertip) or the
-    // flash not actually lighting the finger. Say that plainly
-    // (phone bug, 2026-12-04 18:50 PKT: mean 62.8, contact 100,
-    // periodicity 7%).
-    final stats = ppgStats(window.ppg, window.sampleRateHz);
-    final litNoPulse = stats.mean >= noLightMeanThreshold;
-    return CaptureOutcome.rejected(
-      RejectedReading(
-        timestamp: DateTime.now(),
-        sqi: sqi.combined,
-        retryInstruction: litNoPulse
-            ? 'No pulse visible even though light and finger are detected — press much more gently (hard pressure blocks blood flow) and make sure your fingertip covers the flash too, then try again.'
-            : 'No clear pulse found — press your fingertip gently on the camera lens and try again.',
-        diagnostics: captureDiagnostics(window, sqi),
-      ),
-    );
-  }
-  final base = const PopulationModel().estimate(features);
+  // No beats, but a finger IS on the lens: the number is the
+  // population average, not a measurement (see PpgFeatures.neutral).
+  // Trace #2 (2026-12-05) proved a lit, still, finger-detected
+  // window can carry no regular pulse at all — showing a bare
+  // rejection for that hid the problem; showing the estimate with
+  // its weak-signal label is honest about what the app knows.
+  final isEstimate = features == null;
+  final effectiveFeatures = features ?? PpgFeatures.neutral();
+  final base = const PopulationModel().estimate(effectiveFeatures);
   final systolic = calibration.bias.correctSystolic(base.systolic);
   final diastolic = calibration.bias.correctDiastolic(base.diastolic);
 
-  final drift = const DriftDetector().driftScore(calibration, features);
-  final confidence = readingConfidence(
+  final drift =
+      const DriftDetector().driftScore(calibration, effectiveFeatures);
+  var confidence = readingConfidence(
     sqi: sqi.combined,
     calibrationAgeDays: calibration.calibrationAgeDays(),
     calibrated: calibration.isCalibrated,
     driftPenalty: drift * 0.15,
   );
+  // An estimate carries no pulse information at all — cap its
+  // confidence well below any measured reading, whatever SQI says.
+  if (isEstimate) confidence = math.min(confidence, 0.30);
 
   return CaptureOutcome.reading(
     BpReading(
       timestamp: DateTime.now(),
       systolic: systolic,
       diastolic: diastolic,
-      heartRate: features.heartRateBpm,
+      heartRate: effectiveFeatures.heartRateBpm,
       confidence: confidence,
       sqi: sqi.combined,
       state: state,
       // -1 = never calibrated (UI shows "Not calibrated yet").
       calibrationAgeDays:
           calibration.isCalibrated ? calibration.calibrationAgeDays() : -1,
-      lowConfidence: sqi.verdict == SqiVerdict.acceptedLow,
+      lowConfidence: isEstimate || sqi.verdict != SqiVerdict.acceptedHigh,
+      isEstimate: isEstimate,
     ),
   );
 }
